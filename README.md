@@ -1,63 +1,63 @@
 # 🧑🏻‍💻 HPH Meeting - Online Meeting Application
 
-## 📌 Introduction
+## Introduction
 HPH Meeting is a simulated online meeting application that supports real-time text chat, voice chat, video calling, and multi-room communication.
 Built using a Client–Server architecture with TCP & UDP, the project focuses on being intuitive, easy to understand, and scalable.
 
 ---
 
-## 👀 Objectives
+## Objectives
 - Provide a high-performance real-time communication platform.
 - Ensure basic safety during login and data transmission.
 - Deliver a simple and intuitive Tkinter-based GUI.
 
 ---
 
-## 🔎 Key Features
+## Key Features
 
-### 💬 Text Chat (TCP)
+### Text Chat (TCP)
 - Reliable TCP messaging using length-prefixed JSON.
 - Supports room-based group chat.
 - Server handles message routing to correct recipients.
 
-### 🎙️ Voice chat (UDP)
+### Voice chat (UDP)
 - Low-latency audio transmission with UDP.
 - Uses PyAudio (16 kHz, mono, PCM).
 - Supports microphone on/off control.
 
-### 📹 Video call (UDP)
+### Video call (UDP)
 - Captures webcam → compresses to JPEG → packetizes (MTU 1200B) → sends via UDP.
 - Server relays video frames based on active room.
 - Client reassembles packets → decompresses → displays video.
 - Uses sequence numbers to discard corrupted frames.
 - Supports camera on/off control.
 
-### 🏠 Multi-room
+### Multi-room
 - Create, join, and leave rooms.
 - Server maintains the room list and members.
 - Lobby UI displays real-time room statistics. 
 
-### 🔐 Security
+### Security
 - Login with username + email.
 - AES-256-GCM session keys for TCP messages.
 - Input validation via regex.
 - UDP rate limiting to prevent flooding attacks.
 
-### 🖥️ User Interface
+### User Interface
 - Tkinter GUI: Login, Lobby, Room.
 - Controls for microphone, camera, chat, and room participation.
 - WebSocket ⇄ TCP/UDP gateway support (for future expansion).
 
 ---
 
-## 🏗️ Architecture
+## Architecture
 - Server: Manages users, rooms, routing, and relaying data.
 - Client: Sends/receives chat, audio, and video.
 - Multi-room: Fully supports multiple simultaneous rooms.  
 
 ---
 
-## 📋 Requirements
+## Requirements
 - Python 3.8+
 - Thư viện (xem requirements.txt):
 -	cryptography>=42.0
@@ -100,5 +100,3 @@ python main.py
 ```sh
 python -m Client.meeting_gui_client
 ```
-
-
