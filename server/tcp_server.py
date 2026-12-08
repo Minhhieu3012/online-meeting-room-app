@@ -1,53 +1,151 @@
-import asyncio, base64
-from .protocol import send_msg, read_msg, send_msg_secure, read_msg_secure, read_any, send_any
-from .tcp_state import clients, rooms, Client
-from .routing import send_to_user
-from .auth import login_or_register, create_session, end_session, get_session_key, touch_session
+import asyncio
+import base64
+import logging
+import re
+from typing import Optional
+
+from . import rooms as room_mgr
+from . import tcp_state
+from .auth import create_session, end_session, login_or_register, touch_session
+from .protocol import read_any, send_msg
+from .routing import broadcast_rooms_update, send_to_client, send_to_room, send_to_user
+from .tcp_state import Client
+
+logger = logging.getLogger("TCPServer")
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,20}$")
+ROOM_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
+MAX_CHAT_LEN = 2000
 
 
-async def handle_client(reader, writer):
+async def _send_reply(
+    client: Optional[Client],
+    writer: asyncio.StreamWriter,
+    obj: dict,
+) -> bool:
+    if client is not None:
+        return await send_to_client(client, obj)
+    try:
+        if writer.is_closing():
+            return False
+        await send_msg(writer, obj)
+        return True
+    except Exception:
+        return False
+
+
+async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     peer = writer.get_extra_info("peername")
-    username = None
-    aes_key = None
+    username: Optional[str] = None
+    aes_key: Optional[bytes] = None
+    client: Optional[Client] = None
 
     try:
         while True:
             msg = await read_any(reader, aes_key)
+            if not isinstance(msg, dict):
+                await _send_reply(
+                    client,
+                    writer,
+                    {"ok": False, "type": "error", "error": "Invalid message format"},
+                )
+                continue
+
             t = msg.get("type")
-            p = msg.get("payload", {})
+            p = msg.get("payload")
+            if p is None:
+                p = {}
+            if not isinstance(p, dict):
+                await _send_reply(
+                    client,
+                    writer,
+                    {"ok": False, "type": "error", "error": "Invalid payload"},
+                )
+                continue
+
+            # Reject all commands except login/logout before authentication
+            if username is None and t not in ("login", "logout"):
+                await _send_reply(
+                    client,
+                    writer,
+                    {"ok": False, "type": "error", "error": "Authentication required"},
+                )
+                continue
 
             # ===== LOGIN =====
             if t == "login":
-                username = p.get("username")
+                if username is not None:
+                    await _send_reply(
+                        client,
+                        writer,
+                        {"ok": False, "type": "error", "error": "Already logged in"},
+                    )
+                    continue
+
+                req_user = p.get("username")
                 password = p.get("password", "")
 
-                if not username:
-                    await send_msg(writer, {"ok": False, "type": "error", "error": "Missing username"})
+                if not isinstance(req_user, str) or not req_user:
+                    await _send_reply(
+                        client,
+                        writer,
+                        {"ok": False, "type": "error", "error": "Missing username"},
+                    )
                     continue
 
-                if username in clients:
-                    await send_msg(writer, {"ok": False, "type": "error", "error": "Username in use"})
+                if not USERNAME_RE.fullmatch(req_user):
+                    await _send_reply(
+                        client,
+                        writer,
+                        {"ok": False, "type": "error", "error": "Invalid username"},
+                    )
                     continue
 
-                ok, message = login_or_register(username, password)
+                if not isinstance(password, str):
+                    await _send_reply(
+                        client,
+                        writer,
+                        {"ok": False, "type": "error", "error": "Invalid password"},
+                    )
+                    continue
+
+                if req_user in tcp_state.clients:
+                    await _send_reply(
+                        client,
+                        writer,
+                        {"ok": False, "type": "error", "error": "Username in use"},
+                    )
+                    continue
+
+                ok, message = login_or_register(req_user, password)
                 if not ok:
-                    await send_msg(writer, {"ok": False, "type": "error", "error": message})
+                    await _send_reply(
+                        client,
+                        writer,
+                        {"ok": False, "type": "error", "error": message},
+                    )
                     continue
 
-                token, key = create_session(username)
+                token, key = create_session(req_user)
+                username = req_user
                 aes_key = key
+                client = Client(username=username, writer=writer, aes_key=aes_key)
+                tcp_state.clients[username] = client
 
-                clients[username] = Client(username=username, writer=writer)
-                clients[username].aes_key = aes_key
-
-                await send_msg(writer, {
-                    "ok": True,
-                    "type": "login_ok",
-                    "username": username,   # thêm username để gateway nhớ
-                    "token": token,
-                    "aes_key_b64": base64.b64encode(key).decode()
-                })
-                print(f"[TCP] {username} logged in from {peer} ({message})")
+                sent = await send_to_client(
+                    client,
+                    {
+                        "ok": True,
+                        "type": "login_ok",
+                        "username": username,
+                        "token": token,
+                        "aes_key_b64": base64.b64encode(key).decode(),
+                    },
+                    encrypt=False,
+                )
+                if not sent:
+                    break
+                logger.info("[TCP] %s logged in from %s (%s)", username, peer, message)
 
             # ===== LOGOUT =====
             elif t == "logout":
@@ -55,109 +153,275 @@ async def handle_client(reader, writer):
 
             # ===== ROOMS =====
             elif t == "create_room":
-                r = p["room"]
-                rooms.setdefault(r, set())
-                await send_any(writer, {"ok": True, "type": "create_room_ok", "room": r}, aes_key)
+                r = p.get("room")
+                if not isinstance(r, str) or not ROOM_RE.fullmatch(r):
+                    await send_to_client(
+                        client,
+                        {"ok": False, "type": "error", "error": "Invalid room name"},
+                    )
+                    continue
+
+                created = room_mgr.create_room(r)
+                await send_to_client(
+                    client,
+                    {"ok": True, "type": "create_room_ok", "room": r},
+                )
+                if created:
+                    await broadcast_rooms_update()
 
             elif t == "join_room":
-                r = p["room"]
-                rooms.setdefault(r, set()).add(username)
-                clients[username].room = r
-                print(f"[DEBUG][TCP] {username} joined room={r}")
+                r = p.get("room")
+                if not isinstance(r, str) or not ROOM_RE.fullmatch(r):
+                    await send_to_client(
+                        client,
+                        {"ok": False, "type": "error", "error": "Invalid room name"},
+                    )
+                    continue
 
-                # Gửi danh sách user hiện tại cho người vừa join
-                current_users = list(rooms[r])
-                await send_any(writer, {
-                    "ok": True,
-                    "id": msg.get("id"),
-                    "type": "join_room_ok",
-                    "room": r,
-                    "users": current_users
-                }, aes_key)
+                already_in_same_room = client.room == r
+                old_room, current_users = room_mgr.join_room(username, r)
+                logger.debug("[TCP] %s joined room=%s (old_room=%s)", username, r, old_room)
 
-                # Gửi participant_joined cho các user khác trong phòng
-                for u in rooms[r]:
-                    if u != username and u in clients:
-                        await send_any(clients[u].writer, {
+                await send_to_client(
+                    client,
+                    {
+                        "ok": True,
+                        "id": msg.get("id"),
+                        "type": "join_room_ok",
+                        "room": r,
+                        "users": current_users,
+                    },
+                )
+
+                if old_room:
+                    await send_to_room(
+                        old_room,
+                        {
+                            "type": "participant_left",
+                            "from": username,
+                            "room": old_room,
+                            "payload": {},
+                        },
+                        exclude=username,
+                    )
+
+                if not already_in_same_room:
+                    await send_to_room(
+                        r,
+                        {
                             "type": "participant_joined",
                             "from": username,
-                            "payload": {}
-                        }, clients[u].aes_key)
+                            "room": r,
+                            "payload": {},
+                        },
+                        exclude=username,
+                    )
+                    await broadcast_rooms_update()
 
             elif t == "leave_room":
-                r = clients[username].room
-                if r:
-                    rooms[r].discard(username)
-                    for u in rooms[r]:
-                        if u != username and u in clients:
-                            await send_any(clients[u].writer, {
-                                "type": "participant_left",
-                                "from": username,
-                                "payload": {}
-                            }, clients[u].aes_key)
+                old_room = room_mgr.leave_room(username)
+                if old_room:
+                    await send_to_room(
+                        old_room,
+                        {
+                            "type": "participant_left",
+                            "from": username,
+                            "room": old_room,
+                            "payload": {},
+                        },
+                        exclude=username,
+                    )
 
-                clients[username].room = None
-                await send_any(writer, {
-                    "ok": True,
-                    "id": msg.get("id"),
-                    "type": "leave_room_ok",
-                    "room": r
-                }, aes_key)
+                await send_to_client(
+                    client,
+                    {
+                        "ok": True,
+                        "id": msg.get("id"),
+                        "type": "leave_room_ok",
+                        "room": old_room,
+                    },
+                )
+                if old_room:
+                    await broadcast_rooms_update()
 
             elif t == "list_rooms":
-                room_list = [{"name": room, "users": len(users)} for room, users in rooms.items()]
-                await send_any(writer, {"ok": True, "type": "rooms", "rooms": room_list}, aes_key)
+                await send_to_client(
+                    client,
+                    {
+                        "ok": True,
+                        "type": "rooms",
+                        "rooms": room_mgr.get_rooms_snapshot(),
+                    },
+                )
 
             # ===== CHAT / DM =====
             elif t == "chat":
-                r = clients[username].room
-                print(f"[DEBUG][TCP] {username} chat → {msg}")
-                if r:
-                    for u in rooms[r]:
-                        if u != username and u in clients:
-                            await send_any(clients[u].writer, {
-                                "type": "chat", "from": username,
-                                "payload": {"text": p["text"]}
-                            }, clients[u].aes_key)
+                text = p.get("text")
+                if not isinstance(text, str) or not text:
+                    await send_to_client(
+                        client,
+                        {"ok": False, "type": "error", "error": "Invalid chat message"},
+                    )
+                    continue
+                if len(text) > MAX_CHAT_LEN:
+                    await send_to_client(
+                        client,
+                        {
+                            "ok": False,
+                            "type": "error",
+                            "error": f"Message too long (max {MAX_CHAT_LEN} chars)",
+                        },
+                    )
+                    continue
+
+                r = client.room
+                if not r:
+                    await send_to_client(
+                        client,
+                        {"ok": False, "type": "error", "error": "Not in a room"},
+                    )
+                    continue
+
+                await send_to_room(
+                    r,
+                    {
+                        "type": "chat",
+                        "from": username,
+                        "payload": {"text": text},
+                    },
+                    exclude=username,
+                )
 
             elif t == "dm":
-                await send_to_user(p["to"], {
-                    "type": "dm", "from": username,
-                    "payload": {"text": p["text"]}
-                })
+                target = p.get("to")
+                text = p.get("text")
+                if not isinstance(target, str) or not USERNAME_RE.fullmatch(target):
+                    await send_to_client(
+                        client,
+                        {"ok": False, "type": "error", "error": "Invalid recipient"},
+                    )
+                    continue
+                if not isinstance(text, str) or not text:
+                    await send_to_client(
+                        client,
+                        {"ok": False, "type": "error", "error": "Invalid message"},
+                    )
+                    continue
+                if len(text) > MAX_CHAT_LEN:
+                    await send_to_client(
+                        client,
+                        {
+                            "ok": False,
+                            "type": "error",
+                            "error": f"Message too long (max {MAX_CHAT_LEN} chars)",
+                        },
+                    )
+                    continue
+
+                sent = await send_to_user(
+                    target,
+                    {
+                        "type": "dm",
+                        "from": username,
+                        "payload": {"text": text},
+                    },
+                )
+                if not sent:
+                    await send_to_client(
+                        client,
+                        {"ok": False, "type": "error", "error": "User not found"},
+                    )
 
             # ===== UDP REGISTER =====
             elif t == "udp_register":
-                media, port = p["media"], p["port"]
-                ip = writer.get_extra_info("peername")[0]
-                clients[username].udp_endpoints[media] = (ip, port)
-                await send_any(writer, {"ok": True, "type": "udp_register_ok", "registered": media}, aes_key)
+                media = p.get("media")
+                port = p.get("port")
+                if (
+                    media not in ("audio", "video")
+                    or isinstance(port, bool)
+                    or not isinstance(port, int)
+                    or not (1 <= port <= 65535)
+                ):
+                    await send_to_client(
+                        client,
+                        {
+                            "ok": False,
+                            "type": "error",
+                            "error": "Invalid udp_register payload",
+                        },
+                    )
+                    continue
+
+                ip = peer[0] if peer else None
+                client.udp_endpoints[media] = (ip, port)
+                await send_to_client(
+                    client,
+                    {"ok": True, "type": "udp_register_ok", "registered": media},
+                )
+
+            else:
+                await send_to_client(
+                    client,
+                    {
+                        "ok": False,
+                        "type": "error",
+                        "error": f"Unknown message type: {t}",
+                    },
+                )
 
             if username:
                 touch_session(username)
 
+    except (asyncio.IncompleteReadError, ConnectionResetError, BrokenPipeError):
+        logger.debug("[TCP] Client disconnected: %s (%s)", username or "unauthenticated", peer)
+    except ValueError as e:
+        logger.warning("[TCP] Protocol error from %s (%s): %s", username or "unauthenticated", peer, e)
+        await _send_reply(client, writer, {"ok": False, "type": "error", "error": str(e)})
+    except asyncio.CancelledError:
+        raise
     except Exception as e:
-        print(f"[TCP] Error {peer}:", e)
+        logger.error("[TCP] Error %s: %s", peer, e)
     finally:
-        if username:
-            r = clients.get(username, Client(username, writer)).room
-            if r and username in rooms.get(r, set()):
-                rooms[r].discard(username)
-            clients.pop(username, None)
-            end_session(username)
-            print(f"[TCP] {username} logged out")
-
-        writer.close()
-        await writer.wait_closed()
+        try:
+            if (
+                username
+                and tcp_state.clients.get(username)
+                and tcp_state.clients[username].writer is writer
+            ):
+                old_room = room_mgr.leave_room(username)
+                tcp_state.clients.pop(username, None)
+                end_session(username)
+                logger.info("[TCP] %s logged out", username)
+                if old_room:
+                    try:
+                        await send_to_room(
+                            old_room,
+                            {
+                                "type": "participant_left",
+                                "from": username,
+                                "room": old_room,
+                                "payload": {},
+                            },
+                            exclude=username,
+                        )
+                        await broadcast_rooms_update()
+                    except Exception:
+                        pass
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
 
 
 async def main(host="0.0.0.0", port=8888):
     server = await asyncio.start_server(handle_client, host, port)
-    print(f"[TCP] Server on {host}:{port}")
+    logger.info("[TCP] Server on %s:%s", host, port)
     async with server:
         await server.serve_forever()
 
 
 if __name__ == "__main__":
-    from advanced_feature import config_client
-    asyncio.run(main(config_client.SERVER_HOST, config_client.TCP_PORT))
+    from advanced_feature import config_server
+    asyncio.run(main(config_server.SERVER_HOST, config_server.TCP_PORT))

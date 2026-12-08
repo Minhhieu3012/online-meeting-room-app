@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import queue
 import socket
 import struct
 import threading
 import tkinter as tk
-from tkinter import ttk, messagebox
-from typing import Optional
+from tkinter import messagebox, ttk
+from typing import Any, Optional
 
 # --- imports view (ổn định khi chạy -m) ---
 try:
@@ -28,80 +29,155 @@ except Exception:  # fallback khi chạy trực tiếp file
 
 # --- config & crypto helpers ---
 from advanced_feature import config_client
-from server.utils import aes_encrypt, aes_decrypt, CRYPTO_AVAILABLE, recvall
+from server.utils import CRYPTO_AVAILABLE, aes_decrypt, aes_encrypt
+
+logger = logging.getLogger("HPH-Client")
+
+MAX_MSG_SIZE = 1024 * 1024  # 1 MB
+
 
 # ============================ TCP JSON CLIENT ============================= #
 class TCPJsonClient:
-    """Length‑prefixed JSON over TCP; AES‑GCM after login_ok."""
+    """Length-prefixed JSON over TCP; AES-256-GCM after login_ok."""
+
+    MAX_MSG_SIZE = MAX_MSG_SIZE
 
     def __init__(self, host: str, port: int) -> None:
         self.host = host
-        self.port = port
+        self.port = int(port)
         self.sock: Optional[socket.socket] = None
         self.aes_key: Optional[bytes] = None
         self._rx_thread: Optional[threading.Thread] = None
         self._rx_queue: "queue.Queue[dict]" = queue.Queue()
+        self._send_lock = threading.Lock()
         self._alive = False
 
     # --- send ---
     def _send_plain(self, obj: dict) -> None:
         data = json.dumps(obj).encode("utf-8")
+        if len(data) > self.MAX_MSG_SIZE:
+            raise ValueError("Message too large")
         header = struct.pack("!I", len(data))
-        assert self.sock is not None
-        self.sock.sendall(header + data)
+        with self._send_lock:
+            sock = self.sock
+            if sock is None:
+                raise ConnectionError("Not connected")
+            sock.sendall(header + data)
 
     def _send_secure(self, obj: dict) -> None:
         if not CRYPTO_AVAILABLE:
             raise RuntimeError("Cryptography not installed")
-        assert self.aes_key is not None and self.sock is not None
-        blob = aes_encrypt(json.dumps(obj).encode("utf-8"), self.aes_key)
+        key = self.aes_key
+        if key is None:
+            raise RuntimeError("AES session key not established")
+        blob = aes_encrypt(json.dumps(obj).encode("utf-8"), key)
+        if len(blob) > self.MAX_MSG_SIZE:
+            raise ValueError("Message too large")
         header = struct.pack("!I", len(blob))
-        self.sock.sendall(header + blob)
+        with self._send_lock:
+            sock = self.sock
+            if sock is None:
+                raise ConnectionError("Not connected")
+            sock.sendall(header + blob)
 
     def send(self, obj: dict) -> None:
-        if self.aes_key is None or obj.get("type") == "login":
+        if self.sock is None:
+            raise ConnectionError("Not connected")
+        # Never send plaintext once AES session key is active
+        if self.aes_key is None:
             self._send_plain(obj)
         else:
             self._send_secure(obj)
 
     # --- recv ---
-    def _read_plain(self) -> dict:
-        assert self.sock is not None
-        (length,) = struct.unpack("!I", recvall(self.sock, 4))
-        raw = recvall(self.sock, length)
+    def _recv_exact(
+        self,
+        sock: socket.socket,
+        n: int,
+        *,
+        allow_initial_timeout: bool = False,
+    ) -> bytes:
+        data = bytearray()
+        while len(data) < n:
+            try:
+                chunk = sock.recv(n - len(data))
+            except socket.timeout:
+                if allow_initial_timeout and len(data) == 0:
+                    raise
+                if not self._alive or self.sock is not sock:
+                    raise ConnectionError("Connection closed during recv")
+                continue
+            if not chunk:
+                raise ConnectionError("Connection closed during recv")
+            data.extend(chunk)
+        return bytes(data)
+
+    def _read_plain(self, sock: Optional[socket.socket] = None) -> dict:
+        s = sock or self.sock
+        if s is None:
+            raise ConnectionError("Not connected")
+        (length,) = struct.unpack("!I", self._recv_exact(s, 4, allow_initial_timeout=True))
+        if length == 0 or length > self.MAX_MSG_SIZE:
+            raise ValueError(f"Invalid message size: {length}")
+        raw = self._recv_exact(s, length, allow_initial_timeout=False)
         return json.loads(raw.decode("utf-8"))
 
-    def _read_secure(self) -> dict:
-        assert self.sock is not None and self.aes_key is not None
-        (length,) = struct.unpack("!I", recvall(self.sock, 4))
-        blob = recvall(self.sock, length)
-        plain = aes_decrypt(blob, self.aes_key)
+    def _read_secure(self, sock: Optional[socket.socket] = None, key: Optional[bytes] = None) -> dict:
+        s = sock or self.sock
+        k = key if key is not None else self.aes_key
+        if s is None or k is None:
+            raise ConnectionError("Secure channel not established")
+        (length,) = struct.unpack("!I", self._recv_exact(s, 4, allow_initial_timeout=True))
+        if length == 0 or length > self.MAX_MSG_SIZE:
+            raise ValueError(f"Invalid message size: {length}")
+        blob = self._recv_exact(s, length, allow_initial_timeout=False)
+        plain = aes_decrypt(blob, k)
         return json.loads(plain.decode("utf-8"))
 
-    def connect(self) -> None:
-        self.sock = socket.create_connection((self.host, self.port), timeout=5)
-        self.sock.settimeout(2)
+    def connect(self, host: Optional[str] = None, port: Optional[int] = None) -> None:
+        if host is not None:
+            self.host = host
+        if port is not None:
+            self.port = int(port)
+
+        if self.sock is not None:
+            self.close()
+
+        # Drain any stale messages from a previous connection
+        while not self._rx_queue.empty():
+            try:
+                self._rx_queue.get_nowait()
+            except queue.Empty:
+                break
+
+        self.aes_key = None
+        sock = socket.create_connection((self.host, self.port), timeout=5)
+        sock.settimeout(2.0)
+        self.sock = sock
         self._alive = True
-        self._rx_thread = threading.Thread(target=self._rx_loop, daemon=True)
+        self._rx_thread = threading.Thread(target=self._rx_loop, args=(sock,), daemon=True)
         self._rx_thread.start()
 
     def close(self) -> None:
         self._alive = False
-        try:
-            if self.sock:
-                self.sock.shutdown(socket.SHUT_RDWR)
-        except Exception:
-            pass
-        try:
-            if self.sock:
-                self.sock.close()
-        except Exception:
-            pass
-
-    def _rx_loop(self) -> None:
-        while self._alive and self.sock is not None:
+        sock = self.sock
+        self.sock = None
+        self.aes_key = None
+        if sock is not None:
             try:
-                msg = self._read_secure() if self.aes_key else self._read_plain()
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+    def _rx_loop(self, sock: socket.socket) -> None:
+        while self._alive and self.sock is sock:
+            try:
+                key = self.aes_key
+                msg = self._read_secure(sock, key) if key else self._read_plain(sock)
                 if isinstance(msg, dict) and msg.get("type") == "login_ok":
                     key_b64 = msg.get("aes_key_b64")
                     if key_b64:
@@ -112,8 +188,18 @@ class TCPJsonClient:
                 self._rx_queue.put(msg)
             except socket.timeout:
                 continue
-            except Exception:
-                self._alive = False
+            except Exception as e:
+                was_alive = self._alive and (self.sock is sock)
+                if self.sock is sock:
+                    self._alive = False
+                    self.sock = None
+                    self.aes_key = None
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+                if was_alive:
+                    self._rx_queue.put({"type": "_disconnected", "error": str(e)})
                 break
 
     def get_message_nowait(self) -> Optional[dict]:
@@ -144,7 +230,7 @@ FONT_SMALL = ("Segoe UI", 10)
 class MeetingApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("HPH Meeting – Client")
+        self.title(getattr(config_client, "APP_NAME", "HPH Meeting – Client"))
         self.geometry("1080x680")
         self.minsize(960, 600)
         self.configure(bg=PALETTE["bg"])
@@ -153,12 +239,17 @@ class MeetingApp(tk.Tk):
         self.client = TCPJsonClient(config_client.SERVER_HOST, config_client.TCP_PORT)
         self.username: Optional[str] = None
         self.room: Optional[str] = None
+        self.current_view: Optional[str] = None
+        self._closing = False
+        self._pump_job: Optional[str] = None
 
-        # Optional media clients
-        self.voice = None
-        self.video = None
-        self.mic_on = False
-        self.cam_on = False
+        # Optional audio client (video is managed by RoomView)
+        self.voice: Optional[Any] = None
+        self.mic_on: bool = False
+        self.mic_gain: float = 1.8
+        self.playback_volume: float = 1.5
+        self._media_errors: "queue.Queue[str]" = queue.Queue()
+        self._last_voice_error: Optional[str] = None
 
         # Styles
         self._init_style()
@@ -168,7 +259,7 @@ class MeetingApp(tk.Tk):
         self.container.pack(fill=tk.BOTH, expand=True)
 
         # Init views
-        self.views: dict[str, tk.Frame] = {}
+        self.views: dict[str, ttk.Frame] = {}
         self.views["LoginView"] = LoginView(self.container, app=self)
         self.views["LobbyView"] = LobbyView(self.container, app=self)
         self.views["RoomView"] = RoomView(self.container, app=self)
@@ -177,8 +268,10 @@ class MeetingApp(tk.Tk):
         self.container.grid_rowconfigure(0, weight=1)
         self.container.grid_columnconfigure(0, weight=1)
 
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
         self.show("LoginView")
-        self.after(60, self._pump_network)
+        self._pump_job = self.after(60, self._pump_network)
 
     # --------------------- Styling --------------------- #
     def _init_style(self) -> None:
@@ -187,24 +280,60 @@ class MeetingApp(tk.Tk):
             style.theme_use("clam")
         except Exception:
             pass
-        style.configure("TFrame", background=PALETTE["bg"]) 
-        style.configure("Panel.TFrame", background=PALETTE["panel"]) 
-        style.configure("Panel2.TFrame", background=PALETTE["panel2"]) 
+        style.configure("TFrame", background=PALETTE["bg"])
+        style.configure("Panel.TFrame", background=PALETTE["panel"])
+        style.configure("Panel2.TFrame", background=PALETTE["panel2"])
         style.configure("TLabel", background=PALETTE["bg"], foreground=PALETTE["text"], font=FONT_BASE)
         style.configure("Heading.TLabel", font=FONT_H1)
         style.configure("Muted.TLabel", foreground=PALETTE["muted"], font=FONT_SMALL)
+        style.configure("Panel.TLabel", background=PALETTE["panel"], foreground=PALETTE["text"], font=FONT_SMALL)
+        style.configure(
+            "PanelValue.TLabel",
+            background=PALETTE["panel"],
+            foreground=PALETTE["success"],
+            font=("Segoe UI", 9, "bold"),
+        )
+        style.configure(
+            "Horizontal.TScale",
+            background=PALETTE["panel"],
+            troughcolor="#1f2937",
+            bordercolor=PALETTE["panel"],
+            lightcolor=PALETTE["success"],
+            darkcolor=PALETTE["panel"],
+        )
         style.configure("TButton", font=FONT_BASE, padding=8)
         style.map("TButton", background=[("active", PALETTE["primary"])])
         style.configure("Primary.TButton", background=PALETTE["primary"], foreground="#fff")
         style.map("Primary.TButton", background=[("active", "#5a54e6")])
         style.configure("Danger.TButton", background=PALETTE["danger"], foreground="#fff")
         style.configure("Success.TButton", background=PALETTE["success"], foreground="#062a24")
-        style.configure("TEntry", fieldbackground="#1f2937", foreground=PALETTE["text"], insertcolor=PALETTE["text"], padding=6)
+        style.configure(
+            "TEntry",
+            fieldbackground="#1f2937",
+            foreground=PALETTE["text"],
+            insertcolor=PALETTE["text"],
+            padding=6,
+        )
         style.configure("Card.TLabelframe", background=PALETTE["panel"], foreground=PALETTE["text"], borderwidth=0)
-        style.configure("Card.TLabelframe.Label", background=PALETTE["panel"], foreground=PALETTE["muted"], font=FONT_SMALL)
+        style.configure(
+            "Card.TLabelframe.Label",
+            background=PALETTE["panel"],
+            foreground=PALETTE["muted"],
+            font=FONT_SMALL,
+        )
 
     # --------------------- View switch --------------------- #
     def show(self, name: str) -> None:
+        prev = self.current_view
+        if prev and prev != name and prev in self.views:
+            prev_frame = self.views[prev]
+            if hasattr(prev_frame, "on_hide"):
+                try:
+                    prev_frame.on_hide()
+                except Exception:
+                    pass
+
+        self.current_view = name
         frame = self.views[name]
         frame.tkraise()
         if hasattr(frame, "on_show"):
@@ -213,127 +342,388 @@ class MeetingApp(tk.Tk):
             except Exception:
                 pass
 
+    # --------------------- Cleanup / Shutdown --------------------- #
+    def _stop_all_media(self) -> None:
+        voice = self.voice
+        self.voice = None
+        self.mic_on = False
+        self._last_voice_error = None
+        if voice is not None:
+            try:
+                voice.stop()
+            except Exception:
+                pass
+
+        rv = self.views.get("RoomView")
+        if rv is not None and hasattr(rv, "stop_media"):
+            try:
+                rv.stop_media()
+            except Exception:
+                pass
+
+    def _on_voice_error(self, err: str) -> None:
+        """Thread-safe error callback passed to VoiceChatClient."""
+        if err:
+            self._media_errors.put(str(err))
+
+    def _on_close(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        if self._pump_job is not None:
+            try:
+                self.after_cancel(self._pump_job)
+            except Exception:
+                pass
+            self._pump_job = None
+
+        self._stop_all_media()
+
+        lv = self.views.get("LobbyView")
+        if lv is not None and hasattr(lv, "on_hide"):
+            try:
+                lv.on_hide()
+            except Exception:
+                pass
+
+        if self.client.sock is not None:
+            try:
+                self.client.send({"type": "logout", "payload": {}})
+            except Exception:
+                pass
+        self.client.close()
+        self.destroy()
+
     # --------------------- Networking pump --------------------- #
     def _pump_network(self) -> None:
+        self._pump_job = None
+        if self._closing:
+            return
+
+        # Drain background audio errors safely on Tk main thread
+        while True:
+            try:
+                err = self._media_errors.get_nowait()
+            except queue.Empty:
+                break
+            if err != self._last_voice_error:
+                self._last_voice_error = err
+                logger.warning("Voice client error: %s", err)
+                rv = self.views.get("RoomView")
+                if self.room and rv is not None and hasattr(rv, "append_chat"):
+                    rv.append_chat(f"[Audio] {err}")
+
         while True:
             msg = self.client.get_message_nowait()
             if msg is None:
                 break
             self._handle_message(msg)
-        self.after(60, self._pump_network)
+
+        if not self._closing:
+            self._pump_job = self.after(60, self._pump_network)
+
+    def _start_room_media(self) -> None:
+        """Auto-start voice & video in receive-only mode when joining a room."""
+        if not self.room:
+            return
+        rv = self.views.get("RoomView")
+
+        # 1. Start VoiceChatClient in receive-only mode (mic_enabled=False)
+        try:
+            from advanced_feature.voice_chat import VoiceChatClient
+
+            voice = VoiceChatClient(
+                self.client.host,
+                config_client.UDP_PORT_VOICE,
+                on_error=self._on_voice_error,
+            )
+            self._apply_audio_settings(voice)
+            voice.start(self.room, self.username or "user", mic_enabled=False)
+            self.voice = voice
+            self._apply_audio_settings(voice)
+            self.mic_on = False
+        except Exception as e:
+            logger.warning("Voice receiver unavailable: %s", e)
+            self.voice = None
+            self.mic_on = False
+            if rv is not None and hasattr(rv, "append_chat"):
+                rv.append_chat(f"[Hệ thống] Âm thanh không khả dụng: {e}")
+
+        # 2. Start RoomView video receiver in receive-only mode (cam_enabled=False)
+        if rv is not None and hasattr(rv, "start_video_receiver"):
+            rv.start_video_receiver()
 
     def _handle_message(self, msg: dict) -> None:
         t = msg.get("type")
-        p = msg.get("payload", {})
+        p = msg.get("payload") or {}
+
+        if t == "_disconnected":
+            self._stop_all_media()
+            rv = self.views.get("RoomView")
+            if rv is not None and hasattr(rv, "reset_room"):
+                rv.reset_room()
+            self.room = None
+            self.username = None
+            err = msg.get("error") or "Kết nối đã đóng"
+            self.show("LoginView")
+            lv = self.views.get("LoginView")
+            if lv is not None and hasattr(lv, "set_status"):
+                lv.set_status(f"Mất kết nối server: {err}", ok=False)
+            return
+
+        if not msg.get("ok", True) or t == "error":
+            err = msg.get("error", "Unknown error")
+            if self.current_view == "LoginView":
+                self.username = None
+                lv = self.views.get("LoginView")
+                if lv is not None and hasattr(lv, "set_status"):
+                    lv.set_status(err, ok=False)
+            else:
+                messagebox.showerror("Server", err)
+            return
+
         if t == "login_ok":
-            if "LoginView" in self.views and hasattr(self.views["LoginView"], "set_status"):
-                self.views["LoginView"].set_status("Đăng nhập thành công!", ok=True)
+            if msg.get("username"):
+                self.username = msg.get("username")
+            lv = self.views.get("LoginView")
+            if lv is not None and hasattr(lv, "set_status"):
+                lv.set_status("Đăng nhập thành công!", ok=True)
+            # LobbyView.on_show() already triggers refresh_rooms()
             self.show("LobbyView")
-            self.client.send({"type": "list_rooms", "payload": {}})
         elif t == "rooms":
-            if "LobbyView" in self.views and hasattr(self.views["LobbyView"], "populate_rooms"):
-                self.views["LobbyView"].populate_rooms(msg.get("rooms", []))
+            lobby = self.views.get("LobbyView")
+            if lobby is not None and hasattr(lobby, "populate_rooms"):
+                lobby.populate_rooms(msg.get("rooms", []))
+        elif t == "create_room_ok":
+            r = msg.get("room")
+            if r and self.room != r:
+                self.join_room(r)
         elif t == "join_room_ok":
+            self._stop_all_media()
             self.room = msg.get("room")
-            if "RoomView" in self.views:
-                rv = self.views["RoomView"]
+            rv = self.views.get("RoomView")
+            if rv is not None:
+                if hasattr(rv, "reset_room"):
+                    rv.reset_room()
                 if hasattr(rv, "set_room"):
-                    rv.set_room(self.room)
+                    rv.set_room(self.room or "")
                 if hasattr(rv, "set_participants"):
                     rv.set_participants(msg.get("users", []))
                 if hasattr(rv, "append_chat"):
-                    rv.append_chat(f"— joined room {self.room} —")
+                    rv.append_chat(f"— đã tham gia phòng {self.room} —")
             self.show("RoomView")
+            self._start_room_media()
+        elif t == "leave_room_ok":
+            if self.room == msg.get("room"):
+                self.room = None
         elif t == "participant_joined":
             rv = self.views.get("RoomView")
-            if rv and hasattr(rv, "user_joined"):
+            if rv is not None and hasattr(rv, "user_joined"):
                 rv.user_joined(msg.get("from"))
         elif t == "participant_left":
             rv = self.views.get("RoomView")
-            if rv and hasattr(rv, "user_left"):
+            if rv is not None and hasattr(rv, "user_left"):
                 rv.user_left(msg.get("from"))
         elif t == "chat":
             rv = self.views.get("RoomView")
-            if rv and hasattr(rv, "append_chat"):
-                rv.append_chat(f"{msg.get('from')}: {p.get('text','')}")
-        elif not msg.get("ok", True):
-            messagebox.showerror("Server", msg.get("error", "Unknown error"))
+            if rv is not None and hasattr(rv, "append_chat"):
+                rv.append_chat(f"{msg.get('from')}: {p.get('text', '')}")
+        elif t == "dm":
+            rv = self.views.get("RoomView")
+            if rv is not None and hasattr(rv, "append_chat"):
+                rv.append_chat(f"[DM] {msg.get('from')}: {p.get('text', '')}")
+
+    # --------------------- Safe TCP send helper --------------------- #
+    def _send_safe(self, obj: dict) -> bool:
+        try:
+            self.client.send(obj)
+            return True
+        except Exception as e:
+            logger.warning("TCP send failed: %s", e)
+            if self.current_view == "LoginView":
+                self.client.close()
+                self.username = None
+                lv = self.views.get("LoginView")
+                if lv is not None and hasattr(lv, "set_status"):
+                    lv.set_status(f"Không gửi được dữ liệu tới server: {e}", ok=False)
+            else:
+                messagebox.showerror("Kết nối", f"Không gửi được dữ liệu tới server: {e}")
+            return False
 
     # --------------------- App actions (called by views) ------------------ #
-    def do_login(self, username: str, email: str) -> None:
+    def do_login(self, username: str, email: str, server_host: Optional[str] = None) -> None:
+        target_host = (server_host or config_client.SERVER_HOST).strip() or config_client.SERVER_HOST
+        lv = self.views.get("LoginView")
+
+        # Close stale or different-host connection before login
+        if self.client.sock is not None and (
+            self.client.host != target_host or self.client.aes_key is not None
+        ):
+            self.client.close()
+
         if self.client.sock is None:
+            self.client.host = target_host
             try:
                 self.client.connect()
             except Exception as e:
-                if "LoginView" in self.views and hasattr(self.views["LoginView"], "set_status"):
-                    self.views["LoginView"].set_status(f"Không kết nối được server: {e}", ok=False)
+                if lv is not None and hasattr(lv, "set_status"):
+                    lv.set_status(f"Không kết nối được server ({target_host}:{self.client.port}): {e}", ok=False)
                 return
+
         self.username = username
-        self.client.send({"type": "login", "payload": {"username": username, "password": email or "nopass"}})
-        if "LoginView" in self.views and hasattr(self.views["LoginView"], "set_status"):
-            self.views["LoginView"].set_status("Đang đăng nhập…", ok=None)
+        try:
+            self.client.send(
+                {
+                    "type": "login",
+                    "payload": {"username": username, "password": email or "nopass"},
+                }
+            )
+        except Exception as e:
+            self.client.close()
+            self.username = None
+            if lv is not None and hasattr(lv, "set_status"):
+                lv.set_status(f"Không gửi được yêu cầu đăng nhập: {e}", ok=False)
+            return
+
+        if lv is not None and hasattr(lv, "set_status"):
+            lv.set_status("Đang đăng nhập…", ok=None)
+
+    def do_logout(self) -> None:
+        self._stop_all_media()
+        rv = self.views.get("RoomView")
+        if rv is not None and hasattr(rv, "reset_room"):
+            rv.reset_room()
+
+        if self.client.sock is not None:
+            try:
+                self.client.send({"type": "logout", "payload": {}})
+            except Exception:
+                pass
+        self.client.close()
+        self.username = None
+        self.room = None
+        self.show("LoginView")
 
     def refresh_rooms(self) -> None:
-        if self.client.sock and self.client.aes_key:
-            self.client.send({"type": "list_rooms", "payload": {}})
+        if self.client.sock is not None and self.client.aes_key is not None:
+            try:
+                self.client.send({"type": "list_rooms", "payload": {}})
+            except Exception as e:
+                logger.warning("refresh_rooms failed: %s", e)
 
     def create_room(self, room: str) -> None:
-        self.client.send({"type": "create_room", "payload": {"room": room}})
-        self.join_room(room)
+        self._send_safe({"type": "create_room", "payload": {"room": room}})
 
     def join_room(self, room: str) -> None:
-        self.client.send({"type": "join_room", "payload": {"room": room}})
+        self._send_safe({"type": "join_room", "payload": {"room": room}})
 
     def leave_room(self) -> None:
-        self.client.send({"type": "leave_room", "payload": {}})
+        self._stop_all_media()
+        rv = self.views.get("RoomView")
+        if rv is not None and hasattr(rv, "reset_room"):
+            rv.reset_room()
+        if self.client.sock is not None and self.client.aes_key is not None:
+            try:
+                self.client.send({"type": "leave_room", "payload": {}})
+            except Exception:
+                pass
         self.room = None
         self.show("LobbyView")
 
-    def send_chat(self, text: str) -> None:
-        self.client.send({"type": "chat", "payload": {"text": text}})
+    def send_chat(self, text: str) -> bool:
+        return self._send_safe({"type": "chat", "payload": {"text": text}})
 
-    # Media toggles (dùng advanced_feature.voice_chat/video_call)
+    # --------------------- Audio control --------------------- #
+    def _apply_audio_settings(self, voice: Optional[Any] = None) -> None:
+        target = voice if voice is not None else getattr(self, "voice", None)
+        if target is None:
+            return
+        gain = float(getattr(self, "mic_gain", 1.8))
+        vol = float(getattr(self, "playback_volume", 1.5))
+
+        if hasattr(target, "set_mic_gain") and callable(target.set_mic_gain):
+            target.set_mic_gain(gain)
+        else:
+            target.mic_gain = gain
+
+        if hasattr(target, "set_playback_volume") and callable(target.set_playback_volume):
+            target.set_playback_volume(vol)
+        else:
+            target.volume_playback = vol
+
+    def set_mic_gain(self, gain: float) -> None:
+        clamped = max(0.2, min(5.0, float(gain)))
+        self.mic_gain = clamped
+        voice = getattr(self, "voice", None)
+        if voice is not None:
+            if hasattr(voice, "set_mic_gain") and callable(voice.set_mic_gain):
+                voice.set_mic_gain(clamped)
+            else:
+                voice.mic_gain = clamped
+
+    def set_playback_volume(self, volume: float) -> None:
+        clamped = max(0.0, min(4.0, float(volume)))
+        self.playback_volume = clamped
+        voice = getattr(self, "voice", None)
+        if voice is not None:
+            if hasattr(voice, "set_playback_volume") and callable(voice.set_playback_volume):
+                voice.set_playback_volume(clamped)
+            else:
+                voice.volume_playback = clamped
+
     def toggle_mic(self) -> bool:
-        try:
-            from advanced_feature.voice_chat import VoiceChatClient
-        except Exception:
-            messagebox.showwarning("Audio", "Chưa cài PyAudio hoặc voice client.")
-            return False
         if not self.room:
             messagebox.showwarning("Audio", "Hãy tham gia phòng trước.")
             return False
-        if not self.mic_on:
-            self.voice = VoiceChatClient(config_client.SERVER_HOST, config_client.UDP_PORT_VOICE)
-            self.voice.start(self.room, self.username or "user")
-            self.mic_on = True
-        else:
-            try:
-                if self.voice:
-                    self.voice.stop()
-            finally:
-                self.mic_on = False
-        return self.mic_on
 
-    def toggle_cam(self, show_window: bool = False) -> bool:
-        try:
-            from advanced_feature.video_call import VideoCallClient
-        except Exception:
-            messagebox.showwarning("Video", "Chưa cài OpenCV hoặc video client.")
-            return False
-        if not self.room:
-            messagebox.showwarning("Video", "Hãy tham gia phòng trước.")
-            return False
-        if not self.cam_on:
-            self.video = VideoCallClient(config_client.SERVER_HOST, config_client.UDP_PORT_VIDEO)
-            self.video.start(self.room, self.username or "user")
-            self.cam_on = True
-        else:
+        # If voice client is already running, toggle mic in-place (keep speaker alive!)
+        if self.voice is not None:
+            self._apply_audio_settings(self.voice)
+            want_on = not self.mic_on
             try:
-                if self.video:
-                    self.video.stop()
-            finally:
-                self.cam_on = False
-        return self.cam_on
+                actual = bool(self.voice.set_mic_enabled(want_on))
+            except Exception as e:
+                messagebox.showwarning("Audio", f"Không thể bật/tắt micro: {e}")
+                return self.mic_on
+            if want_on and not actual:
+                messagebox.showwarning(
+                    "Audio",
+                    "Không tìm thấy micro hoặc không thể mở thiết bị thu âm.",
+                )
+            self.mic_on = actual
+            return self.mic_on
+
+        # Otherwise try starting VoiceChatClient with mic_enabled=True
+        voice: Optional[Any] = None
+        try:
+            from advanced_feature.voice_chat import VoiceChatClient
+
+            voice = VoiceChatClient(
+                self.client.host,
+                config_client.UDP_PORT_VOICE,
+                on_error=self._on_voice_error,
+            )
+            self._apply_audio_settings(voice)
+            voice.start(self.room, self.username or "user", mic_enabled=True)
+            self.voice = voice
+            self._apply_audio_settings(voice)
+            self.mic_on = bool(getattr(voice, "mic_enabled", True))
+            if not self.mic_on:
+                messagebox.showwarning(
+                    "Audio",
+                    "Không tìm thấy micro (chế độ chỉ nghe vẫn đang hoạt động).",
+                )
+            return self.mic_on
+        except Exception as e:
+            if voice is not None:
+                try:
+                    voice.stop()
+                except Exception:
+                    pass
+            self.voice = None
+            self.mic_on = False
+            messagebox.showwarning("Audio", f"Không thể bật micro (kiểm tra PyAudio/thiết bị): {e}")
+            return False
 
 
 # --------------------------------- MAIN ---------------------------------- #

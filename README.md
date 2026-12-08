@@ -1,102 +1,125 @@
 # 🧑🏻‍💻 HPH Meeting - Online Meeting Application
 
 ## Introduction
-HPH Meeting is a simulated online meeting application that supports real-time text chat, voice chat, video calling, and multi-room communication.
-Built using a Client–Server architecture with TCP & UDP, the project focuses on being intuitive, easy to understand, and scalable.
+HPH Meeting is a real-time online meeting application supporting multi-room text chat, direct messages, voice chat, video calling, and a WebSocket gateway.
+Built using a Client–Server architecture over TCP and UDP with a modular Tkinter GUI, the project focuses on reliability, low latency, and clean extensibility.
 
 ---
 
 ## Objectives
-- Provide a high-performance real-time communication platform.
-- Ensure basic safety during login and data transmission.
-- Deliver a simple and intuitive Tkinter-based GUI.
+- Provide a high-performance, low-latency real-time communication platform.
+- Protect control & chat traffic with per-session AES-256-GCM encryption and server-side validation.
+- Deliver a responsive, thread-safe Tkinter GUI with graceful degradation when optional audio/video libraries or hardware are absent.
 
 ---
 
 ## Key Features
 
-### Text Chat (TCP)
-- Reliable TCP messaging using length-prefixed JSON.
-- Supports room-based group chat.
-- Server handles message routing to correct recipients.
+### Text Chat & Control (TCP — Port `8888`)
+- Length-prefixed (`!I`, max 1 MB) JSON protocol over TCP.
+- Plaintext `login` handshake followed by **AES-256-GCM** encrypted frames for all subsequent messages after `login_ok`.
+- Room-based group chat (`chat`) and direct messaging (`dm`).
+- Server-side session tracking, input validation, and clean disconnect cleanup.
 
-### Voice chat (UDP)
-- Low-latency audio transmission with UDP.
-- Uses PyAudio (16 kHz, mono, PCM).
-- Supports microphone on/off control.
+### Voice Chat (UDP — Port `9999`)
+- Low-latency audio relay using the `HPH1` UDP binary protocol (`MSG_VOICE`, `MSG_JOIN`, `MSG_LEAVE`, `MSG_KEEPALIVE`).
+- Captures and plays 16 kHz, mono, 16-bit PCM audio via PyAudio (20 ms frames).
+- Receive-only mode when joining a room with mic off — muting the microphone keeps speaker playback active without flooding silence packets.
 
-### Video call (UDP)
-- Captures webcam → compresses to JPEG → packetizes (MTU 1200B) → sends via UDP.
-- Server relays video frames based on active room.
-- Client reassembles packets → decompresses → displays video.
-- Uses sequence numbers to discard corrupted frames.
-- Supports camera on/off control.
+### Video Call (UDP — Port `10000`)
+- Captures webcam frames → compresses to JPEG → fragments into UDP datagrams with **MTU ≤ 1200 bytes** (`HPH1` outer header + `!IHH` fragment header) → relays by active room.
+- Receiver reassembles fragments in order and uses frame IDs / sequence numbers (`seq`) with a reassembly timeout to discard incomplete, corrupted, or stale frames cleanly.
+- Supports receive-only mode (even without a webcam) and live camera on/off control (releasing the webcam device when turned off).
+- Thread-safe Tkinter rendering via background-thread decode/buffer + main-thread Canvas render loop with Picture-in-Picture local preview.
 
-### Multi-room
-- Create, join, and leave rooms.
-- Server maintains the room list and members.
-- Lobby UI displays real-time room statistics. 
+### Multi-Room & Real-Time Lobby
+- Create, join, switch, and leave rooms dynamically; empty rooms are cleaned up automatically.
+- **Real-time Lobby push**: Server proactively pushes updated `rooms` statistics to all authenticated clients in the Lobby whenever rooms or participant counts change, backed by a 5-second client fallback refresh.
 
-### Security
-- Login with username + email.
-- AES-256-GCM session keys for TCP messages.
-- Input validation via regex.
-- UDP rate limiting to prevent flooding attacks.
+### Security & Stability
+- Login with username + email (auto-register on first login; PBKDF2-HMAC-SHA256 password hashing).
+- Per-session **AES-256-GCM** encryption on TCP after `login_ok`; unauthenticated commands are rejected.
+- Regex validation on both client and server (`username`, `room`, chat length limit, 1 MB max frame length).
+- Non-blocking per-source **UDP token-bucket rate limiting** on both voice and video ports to mitigate packet-flood attacks while preserving low-latency relay for legitimate peers.
 
-### User Interface
-- Tkinter GUI: Login, Lobby, Room.
-- Controls for microphone, camera, chat, and room participation.
-- WebSocket ⇄ TCP/UDP gateway support (for future expansion).
+### WebSocket Gateway (Port `8765`)
+- Bridges WebSocket clients to both TCP and UDP servers:
+  - **Text frames**: JSON messages bridged to TCP (plaintext before `login_ok`, AES-256-GCM after `login_ok`).
+  - **Binary frames**: 1-byte channel prefix + raw `HPH1` packet:
+    - `0x01` ⇄ UDP Voice (`9999`)
+    - `0x02` ⇄ UDP Video (`10000`)
+
+---
+
+## Network Ports
+
+| Service | Protocol | Default Port | Description |
+| :--- | :--- | :--- | :--- |
+| TCP Control & Chat | TCP | `8888` | Login, rooms, participant events, chat, DM (AES-256-GCM after `login_ok`) |
+| UDP Voice Relay | UDP | `9999` | `HPH1` PCM audio relay + per-source rate limiting |
+| UDP Video Relay | UDP | `10000` | `HPH1` MTU-1200B fragmented JPEG video relay + per-source rate limiting |
+| WebSocket Gateway | WS/TCP | `8765` | Text JSON ⇄ TCP and binary `0x01`/`0x02` ⇄ UDP Voice/Video relay |
 
 ---
 
 ## Architecture
-- Server: Manages users, rooms, routing, and relaying data.
-- Client: Sends/receives chat, audio, and video.
-- Multi-room: Fully supports multiple simultaneous rooms.  
+- `main.py`: Unified launcher running TCP server, UDP Voice/Video servers, and WebSocket Gateway together (or individually via `--component`).
+- `server/`: TCP server (`tcp_server.py`), UDP relay + rate limiter (`udp_server.py`), protocol framing (`protocol.py`), auth (`auth.py`), room state (`tcp_state.py`, `rooms.py`, `routing.py`).
+- `gateway/`: WebSocket ⇄ TCP/UDP gateway (`gateway_ws.py`).
+- `advanced_feature/`: Client/server configs (`config_client.py`, `config_server.py`), voice client (`voice_chat.py`), and MTU-1200B video client (`video_call.py`).
+- `Client/`: Modular Tkinter GUI (`meeting_gui_client.py`, `gui_login.py`, `gui_lobby.py`, `gui_room.py`).
 
 ---
 
 ## Requirements
 - Python 3.8+
-- Thư viện (xem requirements.txt):
--	cryptography>=42.0
--	numpy>=1.24
--	pyaudio>=0.2.13
--	opencv-python>=4.9.0
--	(Optional) Pillow for smoother GUI image processing.
+- Dependencies (see `requirements.txt`):
+  - `cryptography>=42.0` (required for AES-256-GCM)
+  - `websockets>=12.0` (required for WebSocket Gateway)
+  - `numpy>=1.24` (optional: video frame decoding & voice volume scaling)
+  - `pillow>=10.0` (optional: smooth logo & video canvas rendering)
+  - `opencv-python>=4.9.0` (optional: webcam capture & JPEG encoding/decoding)
+  - `pyaudio>=0.2.13` (optional: microphone & speaker audio I/O)
+
+> **Note:** The GUI client starts and supports full text chat even if optional audio/video libraries (`pyaudio`, `opencv-python`, `pillow`) are not installed.
 
 ---
 
 ## Installation
 
-### 1. Install dependencies
+### 1. Install all dependencies
 ```sh
 pip install -r requirements.txt
 ```
 
-### 2. (Optional) Install audio/video dependencies
-#### For video processing:
-```sh
-pip install opencv-python
-```
-
-#### For audio processing (may require build tools):
-```sh
-pip install pyaudio
-
-```
+### 2. Minimal / component-specific installs (optional)
+- **Gateway only**:
+  ```sh
+  pip install -r gateway/requirements.txt
+  ```
+- **Client only**:
+  ```sh
+  pip install -r Client/requirements.txt
+  ```
+- **Note on PyAudio (Windows/Linux)**: Installing `pyaudio` may require PortAudio / C build tools depending on your Python version and platform.
 
 ---
 
-## Quick start
+## Quick Start
 
-### 1. Start the server
+### 1. Start the Server (TCP + UDP Voice/Video + WebSocket Gateway)
 ```sh
 python main.py
 ```
+Optional CLI flags:
+```sh
+python main.py --component all --host 0.0.0.0 --tcp-port 8888 --udp-port 9999 --udp-video-port 10000 --gateway-port 8765
+```
+(`--component` supports `all`, `servers`, `tcp`, `udp`, `gateway`.)
 
-### 2. Launch the GUI client
+### 2. Launch the GUI Client
 ```sh
 python -m Client.meeting_gui_client
 ```
+- **Local testing**: The Login screen's **Server IP / Host** field defaults to `127.0.0.1` (configurable via the `HPH_SERVER_HOST` environment variable or `advanced_feature/config_client.py`).
+- **LAN / VPN testing**: Enter the server machine's LAN or VPN IP address directly in the **Server IP / Host** field on the Login screen before signing in.

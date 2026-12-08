@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 
 import asyncio
 import argparse
@@ -6,10 +7,10 @@ import logging
 import signal
 import sys
 
-# Import các server components
+# Import server components
 from server.tcp_server import main as tcp_main
 from server.udp_server import UDPServer
-from Client.gateway import Gateway
+from gateway.gateway_ws import Gateway
 from advanced_feature import config_server
 
 # Setup logging
@@ -21,7 +22,14 @@ logger = logging.getLogger("HPH-Main")
 
 
 class HPHMeetingSystem:
-    def __init__(self, host: str, tcp_port: int, udp_port: int, gateway_port: int):
+    def __init__(
+        self,
+        host: str,
+        tcp_port: int,
+        udp_port: int,
+        gateway_port: int,
+        udp_video_port: int | None = None,
+    ):
         self.tcp_task: asyncio.Task | None = None
         self.udp_task: asyncio.Task | None = None
         self.gateway_task: asyncio.Task | None = None
@@ -29,6 +37,9 @@ class HPHMeetingSystem:
         self.server_host = host
         self.tcp_port = tcp_port
         self.udp_port = udp_port
+        self.udp_video_port = (
+            udp_video_port if udp_video_port is not None else config_server.UDP_PORT_VIDEO
+        )
         self.gateway_port = gateway_port
 
     async def start_tcp_server(self):
@@ -44,7 +55,11 @@ class HPHMeetingSystem:
     async def start_udp_server(self):
         logger.info("Starting UDP server...")
         try:
-            udp_server = UDPServer(host=self.server_host, port=self.udp_port)
+            udp_server = UDPServer(
+                host=self.server_host,
+                voice_port=self.udp_port,
+                video_port=self.udp_video_port,
+            )
             await udp_server.start()
         except asyncio.CancelledError:
             logger.info("UDP server task cancelled")
@@ -55,10 +70,19 @@ class HPHMeetingSystem:
     async def start_gateway(self):
         logger.info("Starting WebSocket gateway...")
         try:
+            connect_host = (
+                "127.0.0.1"
+                if self.server_host in ("0.0.0.0", "::", "")
+                else self.server_host
+            )
             gateway = Gateway(
-                tcp_host=self.server_host,
+                tcp_host=connect_host,
                 tcp_port=self.tcp_port,
                 web_port=self.gateway_port,
+                host=self.server_host,
+                udp_host=connect_host,
+                udp_voice_port=self.udp_port,
+                udp_video_port=self.udp_video_port,
             )
             await gateway.start()
         except asyncio.CancelledError:
@@ -80,9 +104,10 @@ class HPHMeetingSystem:
         logger.info("=" * 56)
         logger.info("HPH Meeting System Starting (ALL)...")
         logger.info("=" * 56)
-        logger.info(f"TCP Server:    {self.server_host}:{self.tcp_port}")
-        logger.info(f"UDP Server:    {self.server_host}:{self.udp_port}")
-        logger.info(f"Web Gateway:   {self.server_host}:{self.gateway_port}")
+        logger.info(f"TCP Server:       {self.server_host}:{self.tcp_port}")
+        logger.info(f"UDP Voice Server: {self.server_host}:{self.udp_port}")
+        logger.info(f"UDP Video Server: {self.server_host}:{self.udp_video_port}")
+        logger.info(f"Web Gateway:      {self.server_host}:{self.gateway_port}")
         logger.info("=" * 56)
         self.tcp_task = asyncio.create_task(self.start_tcp_server())
         self.udp_task = asyncio.create_task(self.start_udp_server())
@@ -93,8 +118,9 @@ class HPHMeetingSystem:
         logger.info("=" * 56)
         logger.info("HPH Meeting System Starting (SERVERS: TCP+UDP)...")
         logger.info("=" * 56)
-        logger.info(f"TCP Server:    {self.server_host}:{self.tcp_port}")
-        logger.info(f"UDP Server:    {self.server_host}:{self.udp_port}")
+        logger.info(f"TCP Server:       {self.server_host}:{self.tcp_port}")
+        logger.info(f"UDP Voice Server: {self.server_host}:{self.udp_port}")
+        logger.info(f"UDP Video Server: {self.server_host}:{self.udp_video_port}")
         logger.info("=" * 56)
         self.tcp_task = asyncio.create_task(self.start_tcp_server())
         self.udp_task = asyncio.create_task(self.start_udp_server())
@@ -121,12 +147,16 @@ def setup_signal_handlers(system: HPHMeetingSystem):
         logger.info("Received termination signal")
         asyncio.create_task(system.shutdown())
 
+    def _win_handler(*_):
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(lambda: asyncio.create_task(system.shutdown()))
+
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
             loop.add_signal_handler(sig, _handler)
         except NotImplementedError:
             # Windows may not support signal handlers in ProactorEventLoop
-            signal.signal(sig, lambda *_: asyncio.create_task(system.shutdown()))
+            signal.signal(sig, _win_handler)
 
 
 async def main():
@@ -139,12 +169,19 @@ async def main():
     )
     parser.add_argument("--host", default=config_server.SERVER_HOST)
     parser.add_argument("--tcp-port", type=int, default=config_server.TCP_PORT)
-    parser.add_argument("--udp-port", type=int, default=config_server.UDP_PORT)
+    parser.add_argument("--udp-port", type=int, default=config_server.UDP_PORT_VOICE)
+    parser.add_argument("--udp-video-port", type=int, default=config_server.UDP_PORT_VIDEO)
     parser.add_argument("--gateway-port", type=int, default=config_server.GATEWAY_PORT)
 
     args = parser.parse_args()
 
-    system = HPHMeetingSystem(args.host, args.tcp_port, args.udp_port, args.gateway_port)
+    system = HPHMeetingSystem(
+        args.host,
+        args.tcp_port,
+        args.udp_port,
+        args.gateway_port,
+        udp_video_port=args.udp_video_port,
+    )
     setup_signal_handlers(system)
 
     try:

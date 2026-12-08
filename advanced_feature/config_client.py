@@ -1,12 +1,14 @@
 """
 Config cho CLIENT – chạy trên máy client (meeting_gui_client).
-Cần chỉnh SERVER_HOST thành IP của máy server trong mạng LAN/VPN.
+Mặc định kết nối server cục bộ ("127.0.0.1"), có thể ghi đè qua biến môi trường
+HPH_SERVER_HOST hoặc nhập trực tiếp Server IP trên màn hình đăng nhập.
 """
+import os
 
 # Địa chỉ IP của server:
-# - Nếu chạy client trên cùng máy với server: dùng "127.0.0.1"
-# - Nếu máy khác: điền IP LAN hoặc IP RadminVPN của server (ví dụ "26.45.123.10")
-SERVER_HOST = "26.62.100.145" # ⚠️ Máy khác thì nhớ đổi thành IP của server
+# - Mặc định: "127.0.0.1" (chạy cùng máy với server)
+# - Có thể đặt biến môi trường HPH_SERVER_HOST hoặc sửa trên Login UI khi chạy LAN/VPN
+SERVER_HOST = os.environ.get("HPH_SERVER_HOST", "127.0.0.1")
 
 TCP_PORT = 8888
 UDP_PORT_VOICE = 9999

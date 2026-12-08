@@ -1,4 +1,5 @@
-cryptography>=42.0 
+cryptography>=42.0
 numpy>=1.24
-pyaudio>=0.2.13 
+pillow>=10.0
+pyaudio>=0.2.13
 opencv-python>=4.9.0
