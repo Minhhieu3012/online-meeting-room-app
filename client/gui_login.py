@@ -1,10 +1,10 @@
 """
 LoginView – màn hình đăng nhập cho HPH Meeting.
-- Server IP/Host: mặc định theo config_client.SERVER_HOST (127.0.0.1), cho phép nhập IP LAN/VPN.
+- Server IP/Host: mặc định theo client.config.SERVER_HOST (127.0.0.1), cho phép nhập IP LAN/VPN.
 - Username: chỉ chữ/số/._- (3–20 ký tự), không khoảng trắng.
 - Email: đúng định dạng; tự chuyển về chữ thường.
 - Nút Đăng nhập tự khóa/mở theo trạng thái hợp lệ; Enter để submit.
-- Tải logo HPH nếu có Client/assets/hph_logo.png.
+- Tải logo HPH nếu có client/assets/hph_logo.png.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from tkinter import ttk
 from typing import Callable, Optional
 
 try:
-    from advanced_feature import config_client
+    from client import config as config_client
     DEFAULT_SERVER_HOST = getattr(config_client, "SERVER_HOST", "127.0.0.1")
 except Exception:
     DEFAULT_SERVER_HOST = "127.0.0.1"

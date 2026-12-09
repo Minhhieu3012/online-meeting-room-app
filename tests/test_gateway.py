@@ -11,27 +11,27 @@ import websockets
 
 import server.auth as server_auth
 import server.tcp_state as tcp_state
-from advanced_feature.voice_chat import (
+from media.voice_chat import (
     MSG_JOIN,
     MSG_VIDEO,
     MSG_VOICE,
     _pack as pack_hph1,
 )
-from gateway.gateway_ws import CHANNEL_VIDEO, CHANNEL_VOICE, Gateway
+from gateway.ws_gateway import CHANNEL_VIDEO, CHANNEL_VOICE, Gateway
 from main import HPHMeetingSystem
 from server.udp_server import UDPServer
 from tests.conftest import AsyncTCPTestClient, PROJECT_ROOT, start_test_tcp_server
 
 
 def test_gateway_import_has_zero_deprecation_warnings():
-    """Importing gateway.gateway_ws must raise zero DeprecationWarnings on websockets 15.x."""
+    """Importing gateway.ws_gateway must raise zero DeprecationWarnings on websockets 15.x."""
     proc = subprocess.run(
         [
             sys.executable,
             "-W",
             "error::DeprecationWarning",
             "-c",
-            "import gateway.gateway_ws; print('OK')",
+            "import gateway, gateway.ws_gateway; print('OK')",
         ],
         cwd=str(PROJECT_ROOT),
         capture_output=True,

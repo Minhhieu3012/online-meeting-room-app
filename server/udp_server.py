@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Set, Tuple, Union
 
-from advanced_feature import config_server
+from . import config as config_server
 
 logger = logging.getLogger("UDPServer")
 

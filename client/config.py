@@ -1,5 +1,5 @@
 """
-Config cho CLIENT – chạy trên máy client (meeting_gui_client).
+Config cho CLIENT – chạy trên máy client (`python -m client`).
 Mặc định kết nối server cục bộ ("127.0.0.1"), có thể ghi đè qua biến môi trường
 HPH_SERVER_HOST hoặc nhập trực tiếp Server IP trên màn hình đăng nhập.
 """

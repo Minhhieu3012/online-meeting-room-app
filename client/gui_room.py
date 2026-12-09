@@ -3,7 +3,7 @@ RoomView – giao diện phòng họp: danh sách người tham gia, video grid/
 - Soft-import Pillow (PIL), OpenCV (cv2), NumPy và VideoCallClient để app không crash khi thiếu thư viện media.
 - Thread-safe hoàn toàn với Tkinter: các callback từ luồng nền chỉ decode & lưu buffer dưới Lock;
   mọi thao tác ImageTk/Canvas chạy trên Tk main thread qua vòng lặp self.after(33, ...).
-- Sử dụng đúng cổng UDP video: config_client.UDP_PORT_VIDEO (10000).
+- Sử dụng đúng cổng UDP video: client.config.UDP_PORT_VIDEO (10000).
 """
 from __future__ import annotations
 
@@ -33,12 +33,12 @@ except ImportError:
     np = None  # type: ignore[assignment]
 
 try:
-    from advanced_feature.video_call import VideoCallClient
+    from media.video_call import VideoCallClient
 except Exception:
     VideoCallClient = None  # type: ignore[assignment]
 
 try:
-    from advanced_feature import config_client
+    from client import config as config_client
 except Exception:
     config_client = None  # type: ignore[assignment]
 

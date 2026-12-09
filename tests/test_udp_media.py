@@ -10,15 +10,15 @@ from typing import List, Tuple
 
 import pytest
 
-from advanced_feature import video_call, voice_chat
-from advanced_feature.video_call import (
+from media import video_call, voice_chat
+from media.video_call import (
     FRAG_FMT,
     MTU_LIMIT,
     FrameReassembler,
     VideoCallClient,
     fragment_frame,
 )
-from advanced_feature.voice_chat import (
+from media.voice_chat import (
     HDR_FMT,
     MAGIC,
     MSG_JOIN,

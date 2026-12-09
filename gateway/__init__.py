@@ -1,3 +1,3 @@
-from .gateway_ws import Gateway
+from .ws_gateway import Gateway
 
 __all__ = ["Gateway"]

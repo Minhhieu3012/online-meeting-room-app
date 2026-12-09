@@ -64,10 +64,10 @@ Built using a Client–Server architecture over TCP and UDP with a modular Tkint
 
 ## Architecture
 - `main.py`: Unified launcher running TCP server, UDP Voice/Video servers, and WebSocket Gateway together (or individually via `--component`).
-- `server/`: TCP server (`tcp_server.py`), UDP relay + rate limiter (`udp_server.py`), protocol framing (`protocol.py`), auth (`auth.py`), room state (`tcp_state.py`, `rooms.py`, `routing.py`).
-- `gateway/`: WebSocket ⇄ TCP/UDP gateway (`gateway_ws.py`).
-- `advanced_feature/`: Client/server configs (`config_client.py`, `config_server.py`), voice client (`voice_chat.py`), and MTU-1200B video client (`video_call.py`).
-- `Client/`: Modular Tkinter GUI (`meeting_gui_client.py`, `gui_login.py`, `gui_lobby.py`, `gui_room.py`).
+- `server/`: Server config (`config.py`), TCP server (`tcp_server.py`), UDP relay + rate limiter (`udp_server.py`), protocol framing (`protocol.py`), auth (`auth.py`), room state (`tcp_state.py`, `rooms.py`, `routing.py`).
+- `gateway/`: WebSocket ⇄ TCP/UDP gateway (`ws_gateway.py`).
+- `media/`: Real-time UDP voice client with AGC/limiter (`voice_chat.py`) and MTU-1200B video client with shared local webcam support (`video_call.py`).
+- `client/`: Modular Tkinter GUI (`__main__.py`, `app.py`, `config.py`, `gui_login.py`, `gui_lobby.py`, `gui_room.py`, `assets/`).
 
 ---
 
@@ -99,7 +99,7 @@ pip install -r requirements.txt
   ```
 - **Client only**:
   ```sh
-  pip install -r Client/requirements.txt
+  pip install -r client/requirements.txt
   ```
 - **Note on PyAudio (Windows/Linux)**: Installing `pyaudio` may require PortAudio / C build tools depending on your Python version and platform.
 
@@ -119,7 +119,7 @@ python main.py --component all --host 0.0.0.0 --tcp-port 8888 --udp-port 9999 --
 
 ### 2. Launch the GUI Client
 ```sh
-python -m Client.meeting_gui_client
+python -m client
 ```
-- **Local testing**: The Login screen's **Server IP / Host** field defaults to `127.0.0.1` (configurable via the `HPH_SERVER_HOST` environment variable or `advanced_feature/config_client.py`).
+- **Local testing**: The Login screen's **Server IP / Host** field defaults to `127.0.0.1` (configurable via the `HPH_SERVER_HOST` environment variable or `client/config.py`).
 - **LAN / VPN testing**: Enter the server machine's LAN or VPN IP address directly in the **Server IP / Host** field on the Login screen before signing in.

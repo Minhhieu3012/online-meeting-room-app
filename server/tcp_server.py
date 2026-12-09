@@ -423,5 +423,5 @@ async def main(host="0.0.0.0", port=8888):
 
 
 if __name__ == "__main__":
-    from advanced_feature import config_server
+    from server import config as config_server
     asyncio.run(main(config_server.SERVER_HOST, config_server.TCP_PORT))

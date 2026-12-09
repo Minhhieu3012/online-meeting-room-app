@@ -10,8 +10,8 @@ import sys
 # Import server components
 from server.tcp_server import main as tcp_main
 from server.udp_server import UDPServer
-from gateway.gateway_ws import Gateway
-from advanced_feature import config_server
+from gateway.ws_gateway import Gateway
+from server import config as config_server
 
 # Setup logging
 logging.basicConfig(

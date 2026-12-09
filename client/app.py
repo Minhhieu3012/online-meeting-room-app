@@ -1,8 +1,8 @@
 """
-HPH Meeting – GUI Wrapper (modular views)
+HPH Meeting – GUI Client Application (modular views)
 
 Chạy bằng:
-    python -m Client.meeting_gui_client
+    python -m client
 """
 from __future__ import annotations
 
@@ -19,16 +19,16 @@ from typing import Any, Optional
 
 # --- imports view (ổn định khi chạy -m) ---
 try:
-    from Client.gui_login import LoginView
-    from Client.gui_lobby import LobbyView
-    from Client.gui_room import RoomView
+    from client.gui_login import LoginView
+    from client.gui_lobby import LobbyView
+    from client.gui_room import RoomView
 except Exception:  # fallback khi chạy trực tiếp file
     from gui_login import LoginView
     from gui_lobby import LobbyView
     from gui_room import RoomView
 
 # --- config & crypto helpers ---
-from advanced_feature import config_client
+from client import config as config_client
 from server.utils import CRYPTO_AVAILABLE, aes_decrypt, aes_encrypt
 
 logger = logging.getLogger("HPH-Client")
@@ -430,7 +430,7 @@ class MeetingApp(tk.Tk):
 
         # 1. Start VoiceChatClient in receive-only mode (mic_enabled=False)
         try:
-            from advanced_feature.voice_chat import VoiceChatClient
+            from media.voice_chat import VoiceChatClient
 
             voice = VoiceChatClient(
                 self.client.host,
@@ -696,7 +696,7 @@ class MeetingApp(tk.Tk):
         # Otherwise try starting VoiceChatClient with mic_enabled=True
         voice: Optional[Any] = None
         try:
-            from advanced_feature.voice_chat import VoiceChatClient
+            from media.voice_chat import VoiceChatClient
 
             voice = VoiceChatClient(
                 self.client.host,
@@ -727,6 +727,10 @@ class MeetingApp(tk.Tk):
 
 
 # --------------------------------- MAIN ---------------------------------- #
-if __name__ == "__main__":
+def main() -> None:
     app = MeetingApp()
     app.mainloop()
+
+
+if __name__ == "__main__":
+    main()

@@ -14,12 +14,12 @@ from typing import Optional
 
 import pytest
 
-import Client.gui_lobby as gui_lobby
-import Client.gui_login as gui_login
-import Client.gui_room as gui_room
-import Client.meeting_gui_client as meeting_gui_client
-from Client.meeting_gui_client import TCPJsonClient
-from advanced_feature import config_client
+import client.app as client_app
+import client.config as config_client
+import client.gui_lobby as gui_lobby
+import client.gui_login as gui_login
+import client.gui_room as gui_room
+from client.app import TCPJsonClient
 from tests.conftest import PROJECT_ROOT, start_test_tcp_server
 
 
@@ -38,7 +38,7 @@ def _wait_client_msg(client: TCPJsonClient, predicate=None, timeout: float = 2.0
 
 
 def test_tcp_json_client_login_aes_reconnect_and_disconnect_detection():
-    """End-to-end test of Client.meeting_gui_client.TCPJsonClient against live asyncio TCP server."""
+    """End-to-end test of client.app.TCPJsonClient against live asyncio TCP server."""
     ready = threading.Event()
     stop_evt = threading.Event()
     srv_info = {}
@@ -114,7 +114,8 @@ def test_tcp_json_client_login_aes_reconnect_and_disconnect_detection():
 
 def test_client_modules_and_video_port_contract():
     # Modules imported cleanly above
-    assert hasattr(meeting_gui_client, "MeetingApp")
+    assert hasattr(client_app, "MeetingApp")
+    assert hasattr(client_app, "main")
     assert hasattr(gui_login, "LoginView")
     assert hasattr(gui_lobby, "LobbyView")
     assert hasattr(gui_room, "RoomView")
@@ -220,9 +221,9 @@ class Blocker(MetaPathFinder):
 
 sys.meta_path.insert(0, Blocker())
 
-import Client.gui_room as gr
-import advanced_feature.video_call as vc
-import advanced_feature.voice_chat as vo
+import client.gui_room as gr
+import media.video_call as vc
+import media.voice_chat as vo
 
 assert gr.Image is None and gr.ImageTk is None
 assert gr.cv2 is None and gr.np is None
@@ -254,7 +255,7 @@ def test_requirements_files_valid_pip_syntax():
     expected_files = {
         PROJECT_ROOT / "requirements.txt": {"cryptography", "websockets", "numpy", "pillow", "opencv-python", "pyaudio"},
         PROJECT_ROOT / "gateway" / "requirements.txt": {"websockets", "cryptography"},
-        PROJECT_ROOT / "Client" / "requirements.txt": {"cryptography", "numpy", "pillow", "pyaudio", "opencv-python"},
+        PROJECT_ROOT / "client" / "requirements.txt": {"cryptography", "numpy", "pillow", "pyaudio", "opencv-python"},
     }
 
     for path, required_pkgs in expected_files.items():
@@ -279,3 +280,10 @@ def test_requirements_files_valid_pip_syntax():
 def test_dead_files_removed():
     assert not (PROJECT_ROOT / "server" / "legacy_utils.py").exists()
     assert not (PROJECT_ROOT / "server" / "__pycache__" / "file_transfer.cpython-313.pyc").exists()
+    assert not (PROJECT_ROOT / "client" / "gateway.py").exists()
+    assert not (PROJECT_ROOT / "advanced_feature").exists()
+    assert (PROJECT_ROOT / "client" / "__init__.py").exists()
+    assert (PROJECT_ROOT / "client" / "__main__.py").exists()
+    assert (PROJECT_ROOT / "media" / "__init__.py").exists()
+    assert (PROJECT_ROOT / "server" / "config.py").exists()
+    assert (PROJECT_ROOT / "client" / "config.py").exists()

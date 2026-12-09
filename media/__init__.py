@@ -1,4 +1,1 @@
-# Make advanced_feature a package and expose config
-from . import config_client
-
-__all__ = ["config_client"]
+"""Real-time UDP audio (voice_chat) and video (video_call) media modules."""

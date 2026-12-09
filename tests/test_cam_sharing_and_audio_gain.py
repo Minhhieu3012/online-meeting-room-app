@@ -20,19 +20,19 @@ import cv2
 import numpy as np
 import pytest
 
-import Client.gui_room as gui_room
-from Client.gui_room import RoomView, compute_aspect_fit
-import Client.meeting_gui_client as meeting_gui_client
-from Client.meeting_gui_client import MeetingApp
-from advanced_feature import video_call, voice_chat
-from advanced_feature.video_call import (
+import client.app as client_app
+import client.gui_room as gui_room
+from client.app import MeetingApp
+from client.gui_room import RoomView, compute_aspect_fit
+from media import video_call, voice_chat
+from media.video_call import (
     MSG_VIDEO,
     VideoCallClient,
     _SharedCameraCapture,
     _SharedFrameBroadcaster,
     _parse as parse_video_hph1,
 )
-from advanced_feature.voice_chat import (
+from media.voice_chat import (
     AGCState,
     AUDIO_RATE,
     FRAME_SAMPLES,
