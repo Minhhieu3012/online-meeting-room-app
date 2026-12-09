@@ -123,3 +123,25 @@ python -m client
 ```
 - **Local testing**: The Login screen's **Server IP / Host** field defaults to `127.0.0.1` (configurable via the `HPH_SERVER_HOST` environment variable or `client/config.py`).
 - **LAN / VPN testing**: Enter the server machine's LAN or VPN IP address directly in the **Server IP / Host** field on the Login screen before signing in.
+
+---
+
+## Packaging & GitHub Releases (Windows `.exe` / `.zip`)
+
+### Local build (`--onedir` compressed to `.zip`)
+Install `pyinstaller` and run the build script:
+```sh
+pip install pyinstaller
+python scripts/build_release.py --version v1.0.0
+```
+This builds two standalone Windows bundles in `dist/` and packages them into `release/`:
+- `release/HPH-Meet-Client-v1.0.0-win64.zip` — unzip and launch `HPH-Meet-Client.exe` (no console window, no Python required).
+- `release/HPH-Meet-Server-v1.0.0-win64.zip` — unzip and launch `HPH-Meet-Server.exe` (console server; persists `users_db.json` next to the `.exe`).
+- `release/SHA256SUMS.txt` — SHA-256 verification checksums.
+
+### Automatic GitHub Releases
+Pushing a version tag triggers `.github/workflows/release.yml`, which runs `pytest`, builds both Windows `--onedir` `.zip` packages, and publishes them automatically to **GitHub Releases**:
+```sh
+git tag v1.0.0
+git push origin v1.0.0
+```

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import time
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -38,7 +39,16 @@ except ImportError:  # chạy trực tiếp từ thư mục client/
     )
 
 ROOM_PAT = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
-ASSETS_DIR = os.path.join(os.path.dirname(__file__), "assets")
+def _resolve_assets_dir() -> str:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        cand = os.path.join(meipass, "client", "assets")
+        if os.path.isdir(cand):
+            return cand
+    return os.path.join(os.path.dirname(__file__), "assets")
+
+
+ASSETS_DIR = _resolve_assets_dir()
 LOGO_SIZE = 30
 AVATAR_SIZE = 32
 FONT_ENTRY = ("Segoe UI", 11)

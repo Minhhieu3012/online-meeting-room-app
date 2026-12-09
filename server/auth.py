@@ -1,5 +1,5 @@
 """time: làm việc với timestamp, uuid: tạo id duy nhất cho session token, base64: mã hóa/giải mã dữ liệu"""
-import time, uuid, base64
+import sys, time, uuid, base64
 from typing import Dict, Optional, Tuple
 from pathlib import Path
 
@@ -8,7 +8,14 @@ from .utils import (
     generate_session_key
 )
 
-USERS_DB = Path(__file__).with_name("users_db.json")
+
+def _default_users_db() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "users_db.json"
+    return Path(__file__).with_name("users_db.json")
+
+
+USERS_DB = _default_users_db()
 
 # ===============================
 # Quản lý người dùng

@@ -203,6 +203,8 @@ async def main():
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
     try:
         asyncio.run(main())
     except KeyboardInterrupt:

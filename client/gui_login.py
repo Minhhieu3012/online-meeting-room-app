@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Optional
@@ -33,7 +34,16 @@ PALETTE = {
     "danger": P["danger"],
 }
 
-ASSETS_DIR = os.path.join(os.path.dirname(__file__), "assets")
+def _resolve_assets_dir() -> str:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        cand = os.path.join(meipass, "client", "assets")
+        if os.path.isdir(cand):
+            return cand
+    return os.path.join(os.path.dirname(__file__), "assets")
+
+
+ASSETS_DIR = _resolve_assets_dir()
 CARD_WIDTH = 440
 LOGO_SIZE = 46
 
