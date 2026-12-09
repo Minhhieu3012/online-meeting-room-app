@@ -6,8 +6,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gc
 import struct
 import sys
+import tkinter as tk
+from tkinter import ttk
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -19,8 +22,43 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import server.auth as server_auth
 import server.tcp_state as tcp_state
+from client.theme import apply_meet_theme
 from server.protocol import read_any, send_any
 from server.tcp_server import handle_client
+
+
+@pytest.fixture(scope="session")
+def tk_root():
+    """Single session-scoped Tk root so Windows Tcl/Tk never re-initializes mid-process."""
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:  # pragma: no cover - headless CI
+        pytest.skip(f"Tk display not available: {exc}")
+    root.withdraw()
+    apply_meet_theme(ttk.Style(root))
+    try:
+        yield root
+    finally:
+        gc.collect()
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+
+
+@pytest.fixture
+def tk_host(tk_root):
+    """Per-test isolated container frame destroyed cleanly on the main thread."""
+    frame = ttk.Frame(tk_root, style="TFrame")
+    frame.pack(fill=tk.BOTH, expand=True)
+    try:
+        yield frame
+    finally:
+        try:
+            frame.destroy()
+        except tk.TclError:
+            pass
+        gc.collect()
 
 
 @pytest.fixture(autouse=True)

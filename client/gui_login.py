@@ -1,10 +1,11 @@
 """
-LoginView – màn hình đăng nhập cho HPH Meeting.
+LoginView – màn hình đăng nhập kiểu Google Meet (dark) cho HPH Meet.
+- Thẻ (card) nổi giữa màn hình, viền mảnh 1px, logo + "HPH Meet".
 - Server IP/Host: mặc định theo client.config.SERVER_HOST (127.0.0.1), cho phép nhập IP LAN/VPN.
 - Username: chỉ chữ/số/._- (3–20 ký tự), không khoảng trắng.
 - Email: đúng định dạng; tự chuyển về chữ thường.
-- Nút Đăng nhập tự khóa/mở theo trạng thái hợp lệ; Enter để submit.
-- Tải logo HPH nếu có client/assets/hph_logo.png.
+- Nút tiếp tục tự khóa/mở theo trạng thái hợp lệ; Enter để submit từ bất kỳ ô nào.
+- Tải logo HPH nếu có client/assets/hph_logo.png (Pillow tùy chọn, có fallback PhotoImage).
 """
 from __future__ import annotations
 
@@ -16,19 +17,25 @@ from typing import Callable, Optional
 
 try:
     from client import config as config_client
-    DEFAULT_SERVER_HOST = getattr(config_client, "SERVER_HOST", "127.0.0.1")
-except Exception:
+    DEFAULT_SERVER_HOST = getattr(config_client, "SERVER_HOST", "127.0.0.1") or "127.0.0.1"
+except Exception:  # pragma: no cover - cấu hình lỗi thì dùng mặc định
+    config_client = None
     DEFAULT_SERVER_HOST = "127.0.0.1"
 
+try:
+    from client.theme import MEET_PALETTE as P, FONT_BASE
+except ImportError:  # chạy trực tiếp từ thư mục client/
+    from theme import MEET_PALETTE as P, FONT_BASE  # type: ignore
+
 PALETTE = {
-    "muted": "#9ca3af",
-    "success": "#16eea6",
-    "danger": "#cb1010",
+    "muted": P["muted"],
+    "success": P["success"],
+    "danger": P["danger"],
 }
-FONT_TITLE = ("Segoe UI", 20, "bold")
-FONT_SMALL = ("Segoe UI", 10)
 
 ASSETS_DIR = os.path.join(os.path.dirname(__file__), "assets")
+CARD_WIDTH = 440
+LOGO_SIZE = 46
 
 
 class ValidEntry(ttk.Frame):
@@ -43,22 +50,26 @@ class ValidEntry(ttk.Frame):
         help_text: str = "",
         on_valid_change: Optional[Callable[[bool], None]] = None,
     ) -> None:
-        super().__init__(parent)
-        self.configure(style="TFrame")
+        super().__init__(parent, style="Surface.TFrame")
         self.pattern = pattern
         self.on_valid_change = on_valid_change
 
-        ttk.Label(self, text=label, style="TLabel").pack(anchor=tk.W)
-        inner = ttk.Frame(self, style="Panel.TFrame")
-        inner.pack(fill=tk.X, pady=4)
+        ttk.Label(self, text=label, style="Surface.TLabel", font=FONT_BASE).pack(anchor=tk.W)
+
+        row = ttk.Frame(self, style="Surface.TFrame")
+        row.pack(fill=tk.X, pady=(4, 0))
         self.var = tk.StringVar()
-        self.entry = ttk.Entry(inner, textvariable=self.var)
-        self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8, pady=6)
-        self.status = ttk.Label(inner, text="⦿", style="TLabel", foreground=PALETTE["muted"])
-        self.status.pack(side=tk.RIGHT, padx=8)
+        self.entry = ttk.Entry(row, textvariable=self.var, font=("Segoe UI", 11))
+        self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.status = ttk.Label(
+            row, text="•", width=2, anchor=tk.CENTER,
+            style="Surface.TLabel", foreground=PALETTE["muted"],
+            font=("Segoe UI", 12, "bold"),
+        )
+        self.status.pack(side=tk.RIGHT, padx=(8, 0))
 
         if help_text:
-            ttk.Label(self, text=help_text, style="Muted.TLabel").pack(anchor=tk.W)
+            ttk.Label(self, text=help_text, style="SurfaceMuted.TLabel").pack(anchor=tk.W, pady=(3, 0))
 
         self.var.trace_add("write", lambda *_: self._recheck())
         if placeholder:
@@ -70,7 +81,7 @@ class ValidEntry(ttk.Frame):
     def _recheck(self) -> None:
         val = self.value()
         if not val:
-            self.status.configure(text="⦿", foreground=PALETTE["muted"])  # idle
+            self.status.configure(text="•", foreground=PALETTE["muted"])  # idle
             if self.on_valid_change:
                 self.on_valid_change(False)
             return
@@ -97,41 +108,53 @@ class LoginView(ttk.Frame):
     def __init__(self, parent, app) -> None:
         super().__init__(parent, style="TFrame")
         self.app = app
+        self._logo_img = None
 
         wrap = ttk.Frame(self, style="TFrame")
         wrap.pack(expand=True)
 
-        card = ttk.Frame(wrap, style="Panel.TFrame", padding=24)
+        # Viền 1px quanh thẻ: Border.TFrame (padding=1) -> Surface.TFrame
+        border = ttk.Frame(wrap, style="Border.TFrame", padding=1)
+        border.pack()
+        card = ttk.Frame(border, style="Surface.TFrame", padding=32, width=CARD_WIDTH)
         card.pack()
+        # Strut: ép chiều rộng nội dung thẻ ≈ CARD_WIDTH (trừ padding 2x32)
+        tk.Frame(card, width=CARD_WIDTH - 64, height=1, bg=P["surface"], bd=0,
+                 highlightthickness=0).pack()
 
-        top = ttk.Frame(card, style="Panel.TFrame")
+        # --- Brand header ---
+        top = ttk.Frame(card, style="Surface.TFrame")
         top.pack(fill=tk.X)
 
         logo = self._load_logo()
         if logo is not None:
-            lbl = ttk.Label(top, image=logo)
+            lbl = ttk.Label(top, image=logo, style="Surface.TLabel")
             lbl.image = logo
-            lbl.pack(side=tk.LEFT, padx=(0, 16))
-        ttk.Label(top, text="HPH Meeting", font=FONT_TITLE).pack(side=tk.LEFT)
+            lbl.pack(side=tk.LEFT, padx=(0, 14))
+        ttk.Label(
+            top, text="HPH Meet", style="Brand.TLabel", background=P["surface"],
+        ).pack(side=tk.LEFT)
+
         ttk.Label(
             card,
-            text="Đăng nhập nhanh gọn, không cần phải đăng ký",
-            style="Muted.TLabel",
-        ).pack(anchor=tk.W, pady=(6, 12))
+            text="Họp video & trò chuyện an toàn theo thời gian thực",
+            style="SurfaceMuted.TLabel",
+            wraplength=CARD_WIDTH - 20,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(8, 16))
 
         self.btn_ok = ttk.Button(
             card,
-            text="Đăng nhập",
-            style="Primary.TButton",
+            text="Tiếp tục vào HPH Meet",
+            style="MeetPrimary.TButton",
             command=self._submit,
         )
 
-        # Entries
-        default_host = (
-            getattr(config_client, "SERVER_HOST", DEFAULT_SERVER_HOST)
-            if "config_client" in globals() and config_client is not None
-            else DEFAULT_SERVER_HOST
-        )
+        # --- Entries ---
+        default_host = DEFAULT_SERVER_HOST
+        if config_client is not None:
+            default_host = getattr(config_client, "SERVER_HOST", DEFAULT_SERVER_HOST) or DEFAULT_SERVER_HOST
+
         self.ent_host = ValidEntry(
             card,
             "Server IP / Host",
@@ -149,34 +172,43 @@ class LoginView(ttk.Frame):
             help_text="3–20 ký tự: chữ, số, '_', '-', '.'",
             on_valid_change=self._sync_btn,
         )
-        self.ent_user.pack(fill=tk.X, pady=(8, 0))
+        self.ent_user.pack(fill=tk.X, pady=(10, 0))
 
         self.ent_mail = ValidEntry(
             card,
             "Địa chỉ email",
             pattern=self.EMAIL_PAT,
+            help_text="Ví dụ: ten@congty.com",
             on_valid_change=self._sync_btn,
         )
-        self.ent_mail.pack(fill=tk.X, pady=(8, 0))
+        self.ent_mail.pack(fill=tk.X, pady=(10, 0))
 
-        self.btn_ok.pack(fill=tk.X, pady=(16, 4))
+        self.btn_ok.pack(fill=tk.X, pady=(18, 4))
         self.btn_ok.state(["disabled"])  # disabled by default
 
-        self.status = ttk.Label(card, text=" ", style="Muted.TLabel")
+        self.status = ttk.Label(
+            card, text=" ", style="SurfaceMuted.TLabel",
+            wraplength=CARD_WIDTH - 20, justify=tk.LEFT,
+        )
         self.status.pack(anchor=tk.W)
 
-        # Bindings
-        self.ent_host.entry.bind("<Return>", lambda e: self._submit())
-        self.ent_user.entry.bind("<Return>", lambda e: self._submit())
-        self.ent_mail.entry.bind("<Return>", lambda e: self._submit())
+        # Bindings: Enter submit từ bất kỳ ô nào
+        for ent in (self.ent_host, self.ent_user, self.ent_mail):
+            ent.entry.bind("<Return>", lambda e: self._submit())
         self._sync_btn()
-        self.after(50, lambda: self.ent_user.entry.focus_set())
+        self.after(50, self._focus_user)
 
     # --- lifecycle ---
     def on_show(self) -> None:
         self.set_status(" ", ok=None)
         self._sync_btn()
-        self.after(50, lambda: self.ent_user.entry.focus_set())
+        self.after(50, self._focus_user)
+
+    def _focus_user(self) -> None:
+        try:
+            self.ent_user.entry.focus_set()
+        except tk.TclError:
+            pass
 
     # --- helpers ---
     def _load_logo(self):
@@ -193,20 +225,17 @@ class LoginView(ttk.Frame):
                     from PIL import Image, ImageTk  # pip install pillow
 
                     im = Image.open(p).convert("RGBA")
-                    max_side = 128
-                    w, h = im.size
-                    if max(w, h) > max_side:
-                        scale = max_side / float(max(w, h))
-                        im = im.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
-                    return ImageTk.PhotoImage(im)
+                    im = im.resize((LOGO_SIZE, LOGO_SIZE), Image.LANCZOS)
+                    self._logo_img = ImageTk.PhotoImage(im)
+                    return self._logo_img
                 except Exception:
                     # Fallback không cần Pillow: dùng subsample của PhotoImage
                     img = tk.PhotoImage(file=p)
-                    max_side = 128
                     w, h = img.width(), img.height()
-                    if max(w, h) > max_side:
-                        step = max(1, int(max(w, h) / max_side))
+                    if max(w, h) > LOGO_SIZE:
+                        step = max(1, int(round(max(w, h) / float(LOGO_SIZE))))
                         img = img.subsample(step, step)
+                    self._logo_img = img
                     return img
             except Exception:
                 pass
@@ -235,5 +264,5 @@ class LoginView(ttk.Frame):
         self.app.do_login(self.ent_user.value(), email, server_host)
 
     def set_status(self, text: str, ok: Optional[bool]) -> None:
-        color = PALETTE["muted"] if ok is None else ("#10b981" if ok else "#ef4444")
+        color = PALETTE["muted"] if ok is None else (PALETTE["success"] if ok else PALETTE["danger"])
         self.status.configure(text=text, foreground=color)

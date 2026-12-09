@@ -599,7 +599,7 @@ def test_compute_aspect_fit_preserves_16_by_9_without_stretching():
         assert ox >= 0 and oy >= 0
 
 
-def test_meeting_app_and_room_view_gain_persistence_and_voice_propagation(monkeypatch):
+def test_meeting_app_and_room_view_gain_persistence_and_voice_propagation(monkeypatch, tk_host):
     """Verify MeetingApp mic_gain (1.8 = 180%) & playback_volume (1.5 = 150%) defaults,
     clamping, live propagation to active VoiceChatClient, persistence across room join & mic toggle,
     and RoomView slider / camera-sync UI wiring.
@@ -701,37 +701,27 @@ def test_meeting_app_and_room_view_gain_persistence_and_voice_propagation(monkey
     assert real_vc.mic_gain == pytest.approx(3.1)
     assert real_vc.volume_playback == pytest.approx(1.9)
 
-    # 5) Exercise RoomView slider widgets & async cam-disable sync if Tcl/Tk display is available
-    root = None
-    try:
-        root = tk.Tk()
-        root.withdraw()
-    except tk.TclError:
-        root = None
+    # 5) Exercise RoomView slider widgets & async cam-disable sync on shared session Tk root
+    app.mic_gain = 1.8
+    app.playback_volume = 1.5
+    rv = RoomView(tk_host, app=app)
+    assert rv.lbl_mic_gain.cget("text") == "180%"
+    assert rv.lbl_spk_vol.cget("text") == "150%"
 
-    if root is not None:
-        try:
-            app.mic_gain = 1.8
-            app.playback_volume = 1.5
-            rv = RoomView(root, app=app)
-            assert rv.lbl_mic_gain.cget("text") == "180%"
-            assert rv.lbl_spk_vol.cget("text") == "150%"
+    rv._on_mic_gain_slider("260")
+    rv._on_playback_volume_slider("210")
+    assert rv.lbl_mic_gain.cget("text") == "260%"
+    assert rv.lbl_spk_vol.cget("text") == "210%"
+    assert real_vc.mic_gain == pytest.approx(2.6)
+    assert real_vc.volume_playback == pytest.approx(2.1)
 
-            rv._on_mic_gain_slider("260")
-            rv._on_playback_volume_slider("210")
-            assert rv.lbl_mic_gain.cget("text") == "260%"
-            assert rv.lbl_spk_vol.cget("text") == "210%"
-            assert real_vc.mic_gain == pytest.approx(2.6)
-            assert real_vc.volume_playback == pytest.approx(2.1)
-
-            # Simulate async shared-camera disconnect on vclient -> _render_loop resets cam_visible & button
-            rv._in_room = True
-            rv.cam_visible = True
-            rv.btn_cam.configure(text="🎥  Tắt cam")
-            rv.vclient = type("FakeVC", (), {"cam_visible": False})()
-            rv._render_loop()
-            rv._stop_render_loop()
-            assert rv.cam_visible is False
-            assert "Bật cam" in rv.btn_cam.cget("text")
-        finally:
-            root.destroy()
+    # Simulate async shared-camera disconnect on vclient -> _render_loop resets cam_visible & button
+    rv._in_room = True
+    rv.cam_visible = True
+    rv.btn_cam.configure(text="🎥  Tắt cam")
+    rv.vclient = type("FakeVC", (), {"cam_visible": False})()
+    rv._render_loop()
+    rv._stop_render_loop()
+    rv._stop_clock()
+    assert rv.cam_visible is False
+    assert "Bật cam" in rv.btn_cam.cget("text")

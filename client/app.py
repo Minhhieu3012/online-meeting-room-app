@@ -27,6 +27,26 @@ except Exception:  # fallback khi chạy trực tiếp file
     from gui_lobby import LobbyView
     from gui_room import RoomView
 
+# --- design system ---
+try:
+    from client.theme import (
+        FONT_BASE as FONT_BASE_T,
+        FONT_H1 as FONT_H1_T,
+        FONT_SMALL as FONT_SMALL_T,
+        FONT_TITLE as FONT_TITLE_T,
+        MEET_PALETTE,
+        apply_meet_theme,
+    )
+except Exception:  # fallback khi chạy trực tiếp file
+    from theme import (
+        FONT_BASE as FONT_BASE_T,
+        FONT_H1 as FONT_H1_T,
+        FONT_SMALL as FONT_SMALL_T,
+        FONT_TITLE as FONT_TITLE_T,
+        MEET_PALETTE,
+        apply_meet_theme,
+    )
+
 # --- config & crypto helpers ---
 from client import config as config_client
 from server.utils import CRYPTO_AVAILABLE, aes_decrypt, aes_encrypt
@@ -210,30 +230,21 @@ class TCPJsonClient:
 
 
 # ================================ THEME ================================== #
-PALETTE = {
-    "bg": "#0f172a",
-    "panel": "#111827",
-    "panel2": "#0b1220",
-    "text": "#e5e7eb",
-    "muted": "#9ca3af",
-    "primary": "#2f2a8b",
-    "success": "#10b981",
-    "danger": "#ef4444",
-}
-FONT_TITLE = ("Segoe UI", 20, "bold")
-FONT_H1 = ("Segoe UI", 16, "bold")
-FONT_BASE = ("Segoe UI", 11)
-FONT_SMALL = ("Segoe UI", 10)
+PALETTE = MEET_PALETTE
+FONT_TITLE = FONT_TITLE_T
+FONT_H1 = FONT_H1_T
+FONT_BASE = FONT_BASE_T
+FONT_SMALL = FONT_SMALL_T
 
 
 # ============================== MAIN APP ================================= #
 class MeetingApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title(getattr(config_client, "APP_NAME", "HPH Meeting – Client"))
-        self.geometry("1080x680")
+        self.title("HPH Meet")
+        self.geometry("1200x740")
         self.minsize(960, 600)
-        self.configure(bg=PALETTE["bg"])
+        self.configure(bg=MEET_PALETTE["bg"])
 
         # Networking
         self.client = TCPJsonClient(config_client.SERVER_HOST, config_client.TCP_PORT)
@@ -275,52 +286,8 @@ class MeetingApp(tk.Tk):
 
     # --------------------- Styling --------------------- #
     def _init_style(self) -> None:
-        style = ttk.Style()
-        try:
-            style.theme_use("clam")
-        except Exception:
-            pass
-        style.configure("TFrame", background=PALETTE["bg"])
-        style.configure("Panel.TFrame", background=PALETTE["panel"])
-        style.configure("Panel2.TFrame", background=PALETTE["panel2"])
-        style.configure("TLabel", background=PALETTE["bg"], foreground=PALETTE["text"], font=FONT_BASE)
-        style.configure("Heading.TLabel", font=FONT_H1)
-        style.configure("Muted.TLabel", foreground=PALETTE["muted"], font=FONT_SMALL)
-        style.configure("Panel.TLabel", background=PALETTE["panel"], foreground=PALETTE["text"], font=FONT_SMALL)
-        style.configure(
-            "PanelValue.TLabel",
-            background=PALETTE["panel"],
-            foreground=PALETTE["success"],
-            font=("Segoe UI", 9, "bold"),
-        )
-        style.configure(
-            "Horizontal.TScale",
-            background=PALETTE["panel"],
-            troughcolor="#1f2937",
-            bordercolor=PALETTE["panel"],
-            lightcolor=PALETTE["success"],
-            darkcolor=PALETTE["panel"],
-        )
-        style.configure("TButton", font=FONT_BASE, padding=8)
-        style.map("TButton", background=[("active", PALETTE["primary"])])
-        style.configure("Primary.TButton", background=PALETTE["primary"], foreground="#fff")
-        style.map("Primary.TButton", background=[("active", "#5a54e6")])
-        style.configure("Danger.TButton", background=PALETTE["danger"], foreground="#fff")
-        style.configure("Success.TButton", background=PALETTE["success"], foreground="#062a24")
-        style.configure(
-            "TEntry",
-            fieldbackground="#1f2937",
-            foreground=PALETTE["text"],
-            insertcolor=PALETTE["text"],
-            padding=6,
-        )
-        style.configure("Card.TLabelframe", background=PALETTE["panel"], foreground=PALETTE["text"], borderwidth=0)
-        style.configure(
-            "Card.TLabelframe.Label",
-            background=PALETTE["panel"],
-            foreground=PALETTE["muted"],
-            font=FONT_SMALL,
-        )
+        style = ttk.Style(self)
+        apply_meet_theme(style)
 
     # --------------------- View switch --------------------- #
     def show(self, name: str) -> None:
