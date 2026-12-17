@@ -1,18 +1,20 @@
 # 🧑🏻‍💻 HPH Meeting - Online Meeting Application
 
+[![CI](https://github.com/Minhhieu3012/online-meeting-room-app/actions/workflows/ci.yml/badge.svg)](https://github.com/Minhhieu3012/online-meeting-room-app/actions/workflows/ci.yml)
 [![Release](https://github.com/Minhhieu3012/online-meeting-room-app/actions/workflows/release.yml/badge.svg)](https://github.com/Minhhieu3012/online-meeting-room-app/actions/workflows/release.yml)
 [![Latest Release](https://img.shields.io/github/v/release/Minhhieu3012/online-meeting-room-app)](https://github.com/Minhhieu3012/online-meeting-room-app/releases/latest)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
 
 ## Introduction
-HPH Meeting is a real-time online meeting application supporting multi-room text chat, direct messages, voice chat, video calling, and a WebSocket gateway.
-Built on a Client–Server architecture over TCP (with optional TLS 1.2+) and UDP with a modular Tkinter GUI, the project focuses on security, low latency, and clean extensibility.
+HPH Meeting is a real-time online meeting application supporting multi-room text chat, direct messages, voice chat, video calling, a WebSocket gateway, and a production FastAPI REST Control Plane.
+It pairs a low-latency TCP (TLS 1.2+) / UDP media plane and modular Tkinter GUI with async PostgreSQL persistence (SQLAlchemy 2.0 + Alembic), Redis presence & multi-node Pub/Sub, and containerized Docker Compose deployment.
 
 ---
 
 ## Objectives
 - Provide a high-performance, low-latency real-time communication platform.
-- Protect control, chat, and media traffic with TLS 1.2+, per-session & per-room AES-256-GCM encryption, UDP session token authentication, and server-side validation.
+- Protect control, chat, and media traffic with TLS 1.2+, per-session & per-room AES-256-GCM encryption, UDP session token authentication, JWT API auth, and server-side validation.
+- Persist users, rooms, chat history, and meeting sessions cleanly with async PostgreSQL + Alembic migrations and Redis-backed multi-node state sync.
 - Deliver a responsive, thread-safe Tkinter GUI with graceful degradation when optional audio/video libraries or hardware are absent.
 
 ---
@@ -55,12 +57,19 @@ Built on a Client–Server architecture over TCP (with optional TLS 1.2+) and UD
     - `0x01` ⇄ UDP Voice (`9999`)
     - `0x02` ⇄ UDP Video (`10000`)
 
+### Production Backend Stack
+- **FastAPI REST Control Plane (Port `8000`)**: JWT auth (`/api/v1/auth/register`, `/login`, `/me`), Rooms CRUD + offset pagination (`/api/v1/rooms`), persisted Chat History + cursor pagination (`/api/v1/rooms/{name}/messages`), interactive Swagger UI (`/docs`), `/health`, `/ready`, Prometheus `/metrics`, and structured JSON logs with `X-Request-ID` tracing.
+- **PostgreSQL + Async SQLAlchemy 2.0 + Alembic**: Relational persistence (`users`, `rooms`, `chat_messages`, `meeting_sessions`) supporting async `asyncpg` (PostgreSQL) and `aiosqlite` (local/test) drivers with versioned async Alembic migrations (`alembic upgrade head`).
+- **Redis Presence & Multi-Node Pub/Sub**: Distributed session TTL, active room presence, and horizontal cross-node event sync (`MultiNodeEventBridge` with self-echo filtering), with zero-infra `InMemoryStateStore` fallback for local dev/tests.
+- **Docker & Docker Compose**: Multi-stage non-root `Dockerfile` (`python:3.12-slim`) + `docker-compose.yml` orchestrating `postgres`, `redis`, `api`, and `realtime`.
+
 ---
 
 ## Network Ports
 
 | Service | Protocol | Default Port | Description |
 | :--- | :--- | :--- | :--- |
+| FastAPI Control Plane | HTTP | `8000` | JWT auth, Rooms CRUD, Chat history, Swagger (`/docs`), `/health`, `/ready`, `/metrics` |
 | TCP Control & Chat | TCP / TLS | `8888` | Login, rooms, participant events, chat, DM (AES-256-GCM after `login_ok`) |
 | UDP Voice Relay | UDP | `9999` | `HPH1` AES-256-GCM+AAD voice relay, token auth & per-source rate limiting |
 | UDP Video Relay | UDP | `10000` | `HPH1` MTU-1200B AES-256-GCM+AAD video relay, token auth & per-source rate limiting |
@@ -74,12 +83,19 @@ Built on a Client–Server architecture over TCP (with optional TLS 1.2+) and UD
 flowchart LR
     tk["Desktop Tkinter Client"]
     ws["WebSocket Client"]
+    http["HTTP / REST Client"]
+    api["FastAPI Control Plane (8000: JWT, REST, /metrics)"]
+    pg["PostgreSQL (5432: Async SQLAlchemy 2.0 + Alembic)"]
+    redis["Redis (6379: Presence, Sessions, Multi-Node Pub/Sub)"]
     gw["WebSocket Gateway (8765: ws/wss)"]
     tcp["TCP Control Server (8888: TLS 1.2+, AES-256-GCM, bounded queues)"]
     state["Async Auth and Room State (asyncio.to_thread PBKDF2, per-room media keys)"]
     voice["UDP Voice Relay (9999: HPH1, token auth, rate limiter)"]
     video["UDP Video Relay (10000: HPH1, token auth, rate limiter)"]
 
+    http -->|"REST + JWT"| api
+    api -->|"asyncpg / aiosqlite"| pg
+    api -->|"Presence & Pub/Sub"| redis
     tk -->|"TCP / TLS + AES-256-GCM"| tcp
     tk -->|"E2E AES-256-GCM+AAD"| voice
     tk -->|"E2E AES-256-GCM+AAD (MTU 1200B)"| video
@@ -88,11 +104,14 @@ flowchart LR
     gw -->|"0x01 UDP"| voice
     gw -->|"0x02 UDP"| video
     tcp -->|"Auth, rooms, media keys"| state
+    tcp -.->|"MultiNodeEventBridge"| redis
     state -.->|"Session tokens"| voice
     state -.->|"Session tokens"| video
 ```
 
 - `main.py`: Unified launcher running TCP server, UDP Voice/Video servers, and WebSocket Gateway together (or individually via `--component`).
+- `backend/`: FastAPI REST Control Plane (`api/`), environment settings (`settings.py`), async SQLAlchemy 2.0 models & repositories (`db/`), Redis / in-memory `StateStore` (`redis_store.py`), and `MultiNodeEventBridge` (`realtime_bridge.py`).
+- `alembic/`: Async Alembic schema migrations (`alembic.ini`, `alembic/env.py`, `alembic/versions/`).
 - `server/`: Server config (`config.py`), TLS 1.2+ context & self-signed cert helper (`tls.py`), TCP server (`tcp_server.py`), UDP relay + token auth + rate limiter (`udp_server.py`), protocol framing (`protocol.py`), async thread-safe auth (`auth.py`), room state & bounded broadcast routing (`tcp_state.py`, `rooms.py`, `routing.py`), crypto utilities (`utils.py`).
 - `gateway/`: WebSocket (`ws://` / `wss://`) ⇄ TCP/UDP gateway (`ws_gateway.py`).
 - `media/`: Real-time encrypted UDP voice client with AGC/limiter (`voice_chat.py`) and MTU-1200B encrypted video client with shared local webcam support (`video_call.py`).
@@ -100,9 +119,31 @@ flowchart LR
 
 ---
 
+## Control Plane REST API
+
+Base URL: `http://localhost:8000` (Swagger UI at `/docs`, OpenAPI JSON at `/openapi.json`).
+
+| Method | Endpoint | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/auth/register` | Public | Register a new user (`201 Created`, `409` on duplicate) |
+| `POST` | `/api/v1/auth/login` | Public | Authenticate credentials and issue JWT bearer token |
+| `GET` | `/api/v1/auth/me` | JWT | Return the authenticated user profile |
+| `POST` | `/api/v1/rooms` | JWT | Create a room and publish room event (`201 Created`) |
+| `GET` | `/api/v1/rooms` | JWT | List rooms (`limit`, `offset`) with live `active_users` counts |
+| `GET` | `/api/v1/rooms/{name}` | JWT | Fetch room details and live participant count |
+| `DELETE` | `/api/v1/rooms/{name}` | JWT (owner) | Delete room and cascade messages (`204 No Content`) |
+| `GET` | `/api/v1/rooms/{name}/messages` | JWT | Fetch chat history (`limit`, `before_id` cursor pagination) |
+| `POST` | `/api/v1/rooms/{name}/messages` | JWT | Persist chat message and publish to room Pub/Sub channel |
+| `GET` | `/health` | Public | Liveness probe (`200 OK`) |
+| `GET` | `/ready` | Public | Readiness probe verifying DB & Redis (`200 OK` / `503`) |
+| `GET` | `/metrics` | Public | Prometheus metrics (`hph_http_requests_total`, `hph_active_rooms`) |
+
+---
+
 ## Requirements
 - Python 3.9+ (recommended: Python 3.12+, matching CI)
-- Dependencies (see `requirements.txt`):
+- **Backend Control Plane (`requirements-backend.txt`)**: `fastapi`, `uvicorn[standard]`, `sqlalchemy[asyncio]`, `alembic`, `asyncpg`, `aiosqlite`, `redis`, `PyJWT`, `pydantic`, `httpx`, `cryptography`, `websockets`.
+- **Realtime Server & Desktop Client (`requirements.txt`)**:
   - `cryptography>=42.0` (required for AES-256-GCM & X.509/TLS cert generation)
   - `websockets>=12.0` (required for WebSocket Gateway)
   - `numpy>=1.24` (optional: video frame decoding & voice volume scaling)
@@ -122,6 +163,10 @@ pip install -r requirements.txt
 ```
 
 ### 2. Minimal / component-specific installs (optional)
+- **Backend Control Plane**:
+  ```sh
+  pip install -r requirements-backend.txt
+  ```
 - **Gateway only**:
   ```sh
   pip install -r gateway/requirements.txt
@@ -131,6 +176,27 @@ pip install -r requirements.txt
   pip install -r client/requirements.txt
   ```
 - **Note on PyAudio (Windows/Linux)**: Installing `pyaudio` may require PortAudio / C build tools depending on your Python version and platform.
+
+---
+
+## Docker Quick Start (Full Backend Stack)
+
+### 1. Run with Docker Compose (`postgres` + `redis` + `api` + `realtime`)
+```sh
+cp .env.example .env
+docker compose up --build
+```
+- `api` automatically runs `alembic upgrade head` and serves the FastAPI Control Plane on `http://localhost:8000` (Swagger UI: `http://localhost:8000/docs`, metrics: `http://localhost:8000/metrics`).
+- `realtime` runs TCP (`8888`), WebSocket Gateway (`8765`), UDP Voice (`9999`), and UDP Video (`10000`).
+- `postgres` (PostgreSQL 16) and `redis` (Redis 7) start with healthchecks before `api` and `realtime`.
+
+### 2. Run the FastAPI Control Plane Locally (Zero External Infra)
+Uses local SQLite (`sqlite+aiosqlite:///./hph_meet.db`) and `InMemoryStateStore` by default when `HPH_DATABASE_URL` and `HPH_REDIS_URL` are unset:
+```sh
+pip install -r requirements-backend.txt
+alembic upgrade head
+python -m backend.api
+```
 
 ---
 
@@ -176,6 +242,22 @@ python -m client
 
 ## Environment Variables
 
+See [`.env.example`](.env.example) for a complete template covering Docker Compose (`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`), the Backend Control Plane, and the Realtime Server/Client.
+
+### Backend Control Plane, Database & Redis (`backend/settings.py`)
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `HPH_DATABASE_URL` | `sqlite+aiosqlite:///./hph_meet.db` | Async SQLAlchemy URL (`postgresql+asyncpg://...` or `sqlite+aiosqlite://...`) |
+| `HPH_REDIS_URL` | `""` | Redis URL (`redis://localhost:6379/0`); empty falls back to `InMemoryStateStore` |
+| `HPH_JWT_SECRET` | random 32-byte hex (ephemeral) | HMAC signing secret for JWT access tokens (set a persistent secret in production) |
+| `HPH_JWT_ALGORITHM` | `HS256` | JWT signing algorithm |
+| `HPH_JWT_EXPIRE_MINUTES` | `60` | JWT access token lifetime in minutes |
+| `HPH_API_HOST` | `0.0.0.0` | FastAPI Control Plane bind host |
+| `HPH_API_PORT` | `8000` | FastAPI Control Plane port |
+| `HPH_LOG_JSON` | `1` (`true`) | Emit structured single-line JSON logs with `X-Request-ID` |
+| `HPH_NODE_ID` | `<hostname>-<pid>` | Node identifier for `MultiNodeEventBridge` self-echo filtering |
+
 ### Server (`server/config.py`)
 
 | Variable | Default | Description |
@@ -211,11 +293,16 @@ python -m client
 
 ## Testing
 
-Run the automated test suite (97 tests) with strict deprecation checks:
+Run linting, static typechecking, and the automated test suite with strict deprecation checks and coverage (matching [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
 ```sh
-pytest -v -W error::DeprecationWarning
+ruff check backend server gateway tests
+mypy backend
+pytest -v -W error::DeprecationWarning --cov=backend --cov=server --cov=gateway --cov-report=term-missing
 ```
 Coverage highlights:
+- FastAPI Control Plane JWT auth, Rooms CRUD + pagination, persisted Chat History cursor pagination, `/health`, `/ready`, `/metrics`, and `X-Request-ID` propagation.
+- Async SQLAlchemy 2.0 repositories and programmatic Alembic `upgrade head` / `downgrade base` migrations.
+- Redis & `InMemoryStateStore` session TTL, room presence, and `MultiNodeEventBridge` cross-node Pub/Sub sync without self-echo.
 - TCP authentication, TLS 1.2+, length-prefixed framing, and input regex validation.
 - Concurrent broadcasts and slow-consumer isolation via bounded per-client queues.
 - UDP session token authentication, per-source rate limiting, and MTU-1200B video fragment reassembly.
