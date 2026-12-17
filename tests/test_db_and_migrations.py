@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import configparser
 import logging
 import socket
 import sqlite3
@@ -101,6 +102,12 @@ def test_backend_settings_env_overrides(
     assert settings.log_json is False
     assert settings.node_id == "node-alpha-1"
     assert caplog.records == []
+
+
+def test_alembic_ini_defines_path_separator() -> None:
+    parser = configparser.ConfigParser()
+    parser.read(PROJECT_ROOT / "alembic.ini", encoding="utf-8")
+    assert parser.get("alembic", "path_separator", fallback=None) == "os"
 
 
 def test_alembic_upgrade_downgrade_upgrade_cycle(
