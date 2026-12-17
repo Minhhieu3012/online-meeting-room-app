@@ -11,7 +11,6 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Optional
 
 import pytest
 
@@ -178,6 +177,7 @@ def test_gui_room_background_callbacks_are_tk_thread_safe():
 
     # Dynamically exercise _on_remote_frame from a real worker thread (zero Tk root created!)
     import io
+
     from PIL import Image
 
     buf = io.BytesIO()

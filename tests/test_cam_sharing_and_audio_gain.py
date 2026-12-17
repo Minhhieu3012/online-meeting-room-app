@@ -3,25 +3,23 @@ TX mic pre-amp + noise-gated AGC + soft-knee limiter (with & without NumPy), and
 """
 from __future__ import annotations
 
-from array import array
 import math
-from multiprocessing import shared_memory
 import os
 import socket
-import struct
 import sys
 import threading
 import time
-import tkinter as tk
 import uuid
+from array import array
+from multiprocessing import shared_memory
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 import pytest
 
-import client.app as client_app
 import client.gui_room as gui_room
+import server.auth as server_auth
 from client.app import MeetingApp
 from client.gui_room import RoomView, compute_aspect_fit
 from media import video_call, voice_chat
@@ -30,19 +28,17 @@ from media.video_call import (
     VideoCallClient,
     _SharedCameraCapture,
     _SharedFrameBroadcaster,
-    _parse as parse_video_hph1,
 )
+from media.video_call import _parse as parse_video_hph1
 from media.voice_chat import (
-    AGCState,
     AUDIO_RATE,
     FRAME_SAMPLES,
+    AGCState,
     VoiceChatClient,
     process_mic_pcm,
     scale_playback_pcm,
 )
-import server.auth as server_auth
 from server.udp_server import UDPServer
-
 
 # ============================================================================
 # Helpers
@@ -524,7 +520,7 @@ def _exercise_dsp_pipeline_assertions() -> Tuple[bytes, bytes, bytes, bytes]:
     assert min(loud_out_samples) >= -32768
     assert max(loud_out_samples) > 24000
     # Strictly verify zero sign-flip integer overflow on all strong positive/negative samples
-    for src_s, dst_s in zip(loud_in_samples, loud_out_samples):
+    for src_s, dst_s in zip(loud_in_samples, loud_out_samples, strict=True):
         if src_s > 12000:
             assert dst_s > 24000, f"Sign-flip or collapse on positive peak: {src_s} -> {dst_s}"
         elif src_s > 2000:
@@ -542,7 +538,7 @@ def _exercise_dsp_pipeline_assertions() -> Tuple[bytes, bytes, bytes, bytes]:
     assert max(pb_out_samples) <= 32767
     assert min(pb_out_samples) >= -32768
     assert max(pb_out_samples) > 26000
-    for src_s, dst_s in zip(pb_in_samples, pb_out_samples):
+    for src_s, dst_s in zip(pb_in_samples, pb_out_samples, strict=True):
         if src_s > 2000:
             assert dst_s > 0
         elif src_s < -2000:
@@ -568,11 +564,11 @@ def test_mic_preamp_noise_gated_agc_soft_limiter_with_and_without_numpy(monkeypa
     py_outputs = _exercise_dsp_pipeline_assertions()
 
     # Verify NumPy and pure-Python DSP pipelines match within <= 1 int16 LSB
-    for buf_np, buf_py in zip(np_outputs, py_outputs):
+    for buf_np, buf_py in zip(np_outputs, py_outputs, strict=True):
         s_np = _samples_from_pcm(buf_np)
         s_py = _samples_from_pcm(buf_py)
         assert len(s_np) == len(s_py)
-        max_diff = max(abs(a - b) for a, b in zip(s_np, s_py))
+        max_diff = max(abs(a - b) for a, b in zip(s_np, s_py, strict=True))
         assert max_diff <= 1, f"NumPy vs pure-Python mismatch > 1 LSB: max_diff={max_diff}"
 
 

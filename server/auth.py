@@ -9,10 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
-from .utils import (
-    hash_password, verify_password, read_json, write_json,
-    generate_session_key
-)
+from .utils import generate_session_key, hash_password, read_json, verify_password, write_json
 
 
 def _default_users_db() -> Path:

@@ -1,6 +1,9 @@
-import json, struct, asyncio
+import asyncio
+import json
+import struct
 from typing import Optional
-from .utils import aes_encrypt, aes_decrypt, CRYPTO_AVAILABLE
+
+from .utils import CRYPTO_AVAILABLE, aes_decrypt, aes_encrypt
 
 MAX_MSG_SIZE = 1 * 1024 * 1024  # 1 MB
 

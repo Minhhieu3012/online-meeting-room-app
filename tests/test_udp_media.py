@@ -8,10 +8,8 @@ import threading
 import time
 from typing import List, Tuple
 
-import pytest
-
 import server.auth as server_auth
-from media import video_call, voice_chat
+from media import voice_chat
 from media.video_call import (
     FRAG_FMT,
     MTU_LIMIT,
@@ -28,9 +26,9 @@ from media.voice_chat import (
     MSG_VIDEO,
     MSG_VOICE,
     VoiceChatClient,
-    _pack as pack_hph1,
-    _parse as parse_hph1,
 )
+from media.voice_chat import _pack as pack_hph1
+from media.voice_chat import _parse as parse_hph1
 from server.udp_server import RateLimitConfig, UDPServer
 
 

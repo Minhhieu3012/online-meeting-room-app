@@ -14,7 +14,6 @@ import pytest
 from cryptography.exceptions import InvalidTag
 
 import client.gui_room as gui_room
-import media.video_call as video_call
 import media.voice_chat as voice_chat
 import server.auth as server_auth
 import server.rooms as room_mgr
@@ -27,15 +26,12 @@ from media.video_call import (
     fragment_frame,
 )
 from media.voice_chat import (
-    HDR_FMT,
-    MAGIC,
     MSG_JOIN,
-    MSG_VIDEO,
     MSG_VOICE,
     VoiceChatClient,
-    _pack as pack_hph1,
-    _parse as parse_hph1,
 )
+from media.voice_chat import _pack as pack_hph1
+from media.voice_chat import _parse as parse_hph1
 from server.udp_server import UDPServer
 from server.utils import aes_decrypt, aes_encrypt, generate_session_key
 from tests.conftest import AsyncTCPTestClient, start_test_tcp_server

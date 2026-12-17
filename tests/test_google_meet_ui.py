@@ -5,14 +5,13 @@ never re-initializes mid-process on Windows and every UI test executes cleanly.
 """
 from __future__ import annotations
 
-import io
 import json
 import os
 import subprocess
 import sys
 import tkinter as tk
 from tkinter import ttk
-from typing import Any, List, Optional
+from typing import List, Optional
 
 import pytest
 
@@ -28,7 +27,6 @@ from client.theme import (
     draw_rounded_rect,
 )
 from tests.conftest import PROJECT_ROOT
-
 
 # --------------------------------------------------------------------------- #
 # Helpers (uses session-scoped `tk_root` & per-test `tk_host` from conftest.py)

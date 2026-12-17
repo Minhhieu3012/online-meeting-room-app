@@ -18,10 +18,10 @@ from media.video_call import (
     MSG_VIDEO,
     MSG_VOICE,
     VideoCallClient,
-    _pack as pack_hph1,
-    _parse as parse_hph1,
     fragment_frame,
 )
+from media.video_call import _pack as pack_hph1
+from media.video_call import _parse as parse_hph1
 from media.voice_chat import VoiceChatClient
 from server.udp_server import UDPServer
 

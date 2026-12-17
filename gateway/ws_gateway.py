@@ -9,14 +9,12 @@ from typing import Any, Dict, Optional
 import websockets
 from websockets.exceptions import ConnectionClosed
 
-# Reuse server protocol helpers for wire-format compatibility
-from server.protocol import (
-    send_msg as tcp_send_plain,
-    read_msg as tcp_read_plain,
-    send_msg_secure as tcp_send_secure,
-    read_msg_secure as tcp_read_secure,
-)
+from server.protocol import read_msg as tcp_read_plain
+from server.protocol import read_msg_secure as tcp_read_secure
 
+# Reuse server protocol helpers for wire-format compatibility
+from server.protocol import send_msg as tcp_send_plain
+from server.protocol import send_msg_secure as tcp_send_secure
 
 logger = logging.getLogger("GatewayWS")
 logger.setLevel(logging.INFO)

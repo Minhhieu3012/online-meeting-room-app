@@ -1,12 +1,13 @@
-import os, json, base64, secrets, hashlib, hmac
+import hashlib
+import hmac
+import json
 import logging
-import queue
+import os
 import socket
 import struct
 import threading
 import time
-from typing import Tuple, Generator, Optional
-from pathlib import Path
+from typing import Any, Generator, Optional, Tuple
 
 # Password hashing constants
 PBKDF2_ITER = 200_000
@@ -38,7 +39,7 @@ class TokenBucket:
     def __init__(self, rate_bytes_per_sec: Optional[int], burst: Optional[int] = None) -> None:
         self.rate = rate_bytes_per_sec
         self.capacity = burst if burst is not None else (rate_bytes_per_sec or 0)
-        self.tokens = self.capacity
+        self.tokens: float = float(self.capacity)
         self.timestamp = time.monotonic()
 
     def consume(self, amount: int) -> None:
@@ -86,7 +87,7 @@ class StoppableThread(threading.Thread):
     def stopped(self) -> bool:
         return self._stop_event.is_set()
 
-def hash_password(password: str, salt: bytes = None) -> Tuple[str, str]:
+def hash_password(password: str, salt: Optional[bytes] = None) -> Tuple[str, str]:
     """
     Trả về (salt_hex, hash_hex) dùng PBKDF2-HMAC-SHA256.
     """
@@ -103,8 +104,11 @@ def verify_password(password: str, salt_hex: str, hash_hex: str) -> bool:
     return hmac.compare_digest(dk.hex(), hash_hex)
 
 # AES-GCM encryption
+AESGCM: Any
 try:
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM as _AESGCM
+
+    AESGCM = _AESGCM
     CRYPTO_AVAILABLE = True
 except Exception:
     AESGCM = None

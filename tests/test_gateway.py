@@ -12,21 +12,21 @@ import websockets
 
 import server.auth as server_auth
 import server.tcp_state as tcp_state
+from gateway.ws_gateway import CHANNEL_VIDEO, CHANNEL_VOICE, Gateway
+from main import HPHMeetingSystem
 from media.voice_chat import (
     MSG_JOIN,
     MSG_VIDEO,
     MSG_VOICE,
-    _pack as pack_hph1,
 )
-from gateway.ws_gateway import CHANNEL_VIDEO, CHANNEL_VOICE, Gateway
-from main import HPHMeetingSystem
+from media.voice_chat import _pack as pack_hph1
 from server.tls import (
     create_client_ssl_context,
     create_server_ssl_context,
     generate_self_signed_cert,
 )
 from server.udp_server import UDPServer
-from tests.conftest import AsyncTCPTestClient, PROJECT_ROOT, start_test_tcp_server
+from tests.conftest import PROJECT_ROOT, AsyncTCPTestClient, start_test_tcp_server
 
 
 def test_gateway_import_has_zero_deprecation_warnings():

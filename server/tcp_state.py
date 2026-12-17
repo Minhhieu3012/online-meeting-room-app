@@ -1,7 +1,7 @@
-from dataclasses import dataclass, field
-from typing import Dict, Optional, Set
 import asyncio
 import logging
+from dataclasses import dataclass, field
+from typing import Dict, Optional, Set
 
 from . import config
 from .protocol import send_any

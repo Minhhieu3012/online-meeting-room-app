@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Lint, Typecheck & Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements-backend.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-backend.txt pytest pytest-cov ruff mypy pillow opencv-python-headless
+
+      - name: Lint with Ruff
+        run: ruff check backend server gateway tests
+
+      - name: Typecheck with Mypy
+        run: mypy backend
+
+      - name: Run tests with coverage
+        run: pytest -v -W error::DeprecationWarning --cov=backend --cov=server --cov=gateway --cov-report=term-missing

@@ -1,0 +1,73 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-hph}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hph_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-hph_meet}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hph} -d ${POSTGRES_DB:-hph_meet}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    restart: unless-stopped
+    command:
+      - sh
+      - -c
+      - "alembic upgrade head && uvicorn backend.api.app:create_app --factory --host 0.0.0.0 --port 8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      HPH_DATABASE_URL: ${HPH_DATABASE_URL:-postgresql+asyncpg://hph:hph_dev_password@postgres:5432/hph_meet}
+      HPH_REDIS_URL: ${HPH_REDIS_URL:-redis://redis:6379/0}
+      HPH_JWT_SECRET: ${HPH_JWT_SECRET:-change-me-in-production}
+      HPH_LOG_JSON: ${HPH_LOG_JSON:-1}
+
+  realtime:
+    build: .
+    restart: unless-stopped
+    command: ["python", "main.py", "--component", "all"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8888:8888"
+      - "8765:8765"
+      - "9999:9999/udp"
+      - "10000:10000/udp"
+    environment:
+      HPH_DATABASE_URL: ${HPH_DATABASE_URL:-postgresql+asyncpg://hph:hph_dev_password@postgres:5432/hph_meet}
+      HPH_REDIS_URL: ${HPH_REDIS_URL:-redis://redis:6379/0}
+      HPH_UDP_REQUIRE_AUTH: ${HPH_UDP_REQUIRE_AUTH:-1}
+      HPH_LOG_JSON: ${HPH_LOG_JSON:-1}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8888), timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  pg_data:

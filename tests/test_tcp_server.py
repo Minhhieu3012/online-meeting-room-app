@@ -3,10 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
 import socket
-import ssl
-import struct
 import time
 
 import pytest
@@ -14,7 +11,8 @@ import pytest
 import server.auth as server_auth
 import server.tcp_state as tcp_state
 from server.protocol import MAX_MSG_SIZE
-from server.tcp_server import MAX_CHAT_LEN, main as tcp_main
+from server.tcp_server import MAX_CHAT_LEN
+from server.tcp_server import main as tcp_main
 from server.tls import (
     create_client_ssl_context,
     create_server_ssl_context,
