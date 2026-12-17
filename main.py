@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import asyncio
 import argparse
+import asyncio
 import logging
 import signal
 import ssl
 import sys
 
+from gateway.ws_gateway import Gateway
+from server import config as config_server
+
 # Import server components
 from server.tcp_server import main as tcp_main
 from server.tls import create_client_ssl_context, create_server_ssl_context
 from server.udp_server import UDPServer
-from gateway.ws_gateway import Gateway
-from server import config as config_server
 
 # Setup logging
 logging.basicConfig(

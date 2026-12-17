@@ -24,9 +24,11 @@ except Exception:  # pragma: no cover - cấu hình lỗi thì dùng mặc đị
     DEFAULT_SERVER_HOST = "127.0.0.1"
 
 try:
-    from client.theme import MEET_PALETTE as P, FONT_BASE
+    from client.theme import FONT_BASE
+    from client.theme import MEET_PALETTE as P
 except ImportError:  # chạy trực tiếp từ thư mục client/
-    from theme import MEET_PALETTE as P, FONT_BASE  # type: ignore
+    from theme import FONT_BASE
+    from theme import MEET_PALETTE as P  # type: ignore
 
 PALETTE = {
     "muted": P["muted"],

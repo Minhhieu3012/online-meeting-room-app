@@ -16,6 +16,8 @@ from httpx import ASGITransport
 from backend.api.app import create_app
 from backend.api.metrics import JsonLogFormatter, MetricsRegistry
 from backend.api.security import TokenError, create_access_token, decode_access_token
+from backend.db.models import ChatMessage
+from backend.db.repositories import RoomRepository
 from backend.db.session import Database
 from backend.redis_store import ROOMS_EVENTS_CHANNEL, InMemoryStateStore, chat_channel
 from backend.settings import BackendSettings
@@ -601,5 +603,71 @@ def test_lifespan_initializes_and_cleans_up_owned_resources(tmp_path: Path) -> N
                 res = await client.get("/ready")
                 assert res.status_code == 200
                 assert res.json() == {"status": "ok", "database": True, "redis": True}
+
+    asyncio.run(_run())
+
+
+class _CommitCheckingStateStore(InMemoryStateStore):
+    def __init__(self, db: Database) -> None:
+        super().__init__()
+        self._db = db
+        self.checks: list[tuple[str, bool]] = []
+
+    async def publish_event(self, channel: str, payload: dict[str, Any]) -> None:
+        async with self._db.session() as fresh_session:
+            if channel == ROOMS_EVENTS_CHANNEL and payload.get("action") == "created":
+                room = await RoomRepository(fresh_session).get_by_name(payload["room"])
+                self.checks.append(("room_created", room is not None))
+            elif channel == ROOMS_EVENTS_CHANNEL and payload.get("action") == "deleted":
+                room = await RoomRepository(fresh_session).get_by_name(payload["room"])
+                self.checks.append(("room_deleted", room is None))
+            elif payload.get("type") == "chat":
+                msg = await fresh_session.get(ChatMessage, payload["message_id"])
+                self.checks.append(("message_created", msg is not None))
+        await super().publish_event(channel, payload)
+
+
+def test_events_published_only_after_db_commit(tmp_path: Path) -> None:
+    async def _run() -> None:
+        settings = _make_settings(tmp_path / "commit_order.db")
+        db = Database(settings.database_url)
+        await db.create_tables()
+        store = _CommitCheckingStateStore(db)
+        app = create_app(settings=settings, db=db, state_store=store)
+        try:
+            async with httpx.AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                _, token = await _register_and_login(client, "alice")
+                headers = _auth_headers(token)
+
+                created = await client.post(
+                    "/api/v1/rooms",
+                    json={"name": "tx-room"},
+                    headers=headers,
+                )
+                assert created.status_code == 201
+
+                sent = await client.post(
+                    "/api/v1/rooms/tx-room/messages",
+                    json={"content": "hello committed world"},
+                    headers=headers,
+                )
+                assert sent.status_code == 201
+
+                deleted = await client.delete(
+                    "/api/v1/rooms/tx-room",
+                    headers=headers,
+                )
+                assert deleted.status_code == 204
+
+                assert store.checks == [
+                    ("room_created", True),
+                    ("message_created", True),
+                    ("room_deleted", True),
+                ]
+        finally:
+            await store.close()
+            await db.dispose()
 
     asyncio.run(_run())

@@ -13,30 +13,28 @@ import re
 import sys
 import time
 import tkinter as tk
-from tkinter import ttk, messagebox
 import tkinter.font as tkfont
+from tkinter import messagebox, ttk
 from typing import List, Optional
 
 try:
     from client.theme import (
-        MEET_PALETTE as P,
-        FONT_HERO,
         FONT_BASE,
-        FONT_SMALL,
+        FONT_HERO,
         FONT_TINY,
         avatar_color,
         avatar_initial,
     )
+    from client.theme import MEET_PALETTE as P
 except ImportError:  # chạy trực tiếp từ thư mục client/
-    from theme import (  # type: ignore
-        MEET_PALETTE as P,
-        FONT_HERO,
+    from theme import (
         FONT_BASE,
-        FONT_SMALL,
+        FONT_HERO,
         FONT_TINY,
         avatar_color,
         avatar_initial,
     )
+    from theme import MEET_PALETTE as P  # type: ignore
 
 ROOM_PAT = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
 def _resolve_assets_dir() -> str:

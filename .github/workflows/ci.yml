@@ -31,7 +31,7 @@ jobs:
           pip install -r requirements-backend.txt pytest pytest-cov ruff mypy pillow opencv-python-headless
 
       - name: Lint with Ruff
-        run: ruff check backend server gateway tests
+        run: ruff check .
 
       - name: Typecheck with Mypy
         run: mypy backend

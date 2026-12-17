@@ -63,6 +63,7 @@ async def create_message(
         sender_username=current_user.username,
         content=body.content,
     )
+    await session.commit()
     await state_store.publish_event(
         chat_channel(room.name),
         {

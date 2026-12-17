@@ -77,14 +77,3 @@ async def broadcast_rooms_update() -> None:
             *(send_to_client(c, payload) for c in lobby_clients),
             return_exceptions=True,
         )
-
-
-async def relay_message(sender: str, msg: dict) -> None:
-    """Relay a DM or room broadcast message."""
-    to = msg.get("to")
-    if to:
-        await send_to_user(to, msg)
-    else:
-        client = tcp_state.clients.get(sender)
-        if client is not None and client.room:
-            await send_to_room(client.room, msg, exclude=sender)

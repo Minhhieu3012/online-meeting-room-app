@@ -44,6 +44,7 @@ async def create_room(
             detail=f"Room '{body.name}' already exists",
         ) from exc
 
+    await session.commit()
     await state_store.publish_event(
         ROOMS_EVENTS_CHANNEL,
         {
@@ -103,6 +104,7 @@ async def delete_room(
             detail="Only the room creator can delete this room",
         )
     await repo.delete_room(name)
+    await session.commit()
     await state_store.publish_event(
         ROOMS_EVENTS_CHANNEL,
         {

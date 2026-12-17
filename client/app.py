@@ -22,30 +22,30 @@ from typing import Any, Optional
 
 # --- imports view (ổn định khi chạy -m) ---
 try:
-    from client.gui_login import LoginView
     from client.gui_lobby import LobbyView
+    from client.gui_login import LoginView
     from client.gui_room import RoomView
 except Exception:  # fallback khi chạy trực tiếp file
-    from gui_login import LoginView
     from gui_lobby import LobbyView
+    from gui_login import LoginView
     from gui_room import RoomView
 
 # --- design system ---
 try:
+    from client.theme import FONT_BASE as FONT_BASE_T
+    from client.theme import FONT_H1 as FONT_H1_T
+    from client.theme import FONT_SMALL as FONT_SMALL_T
+    from client.theme import FONT_TITLE as FONT_TITLE_T
     from client.theme import (
-        FONT_BASE as FONT_BASE_T,
-        FONT_H1 as FONT_H1_T,
-        FONT_SMALL as FONT_SMALL_T,
-        FONT_TITLE as FONT_TITLE_T,
         MEET_PALETTE,
         apply_meet_theme,
     )
 except Exception:  # fallback khi chạy trực tiếp file
+    from theme import FONT_BASE as FONT_BASE_T
+    from theme import FONT_H1 as FONT_H1_T
+    from theme import FONT_SMALL as FONT_SMALL_T
+    from theme import FONT_TITLE as FONT_TITLE_T
     from theme import (
-        FONT_BASE as FONT_BASE_T,
-        FONT_H1 as FONT_H1_T,
-        FONT_SMALL as FONT_SMALL_T,
-        FONT_TITLE as FONT_TITLE_T,
         MEET_PALETTE,
         apply_meet_theme,
     )
@@ -185,7 +185,7 @@ class TCPJsonClient:
                 if allow_initial_timeout and len(data) == 0:
                     raise
                 if not self._alive or self.sock is not sock:
-                    raise ConnectionError("Connection closed during recv")
+                    raise ConnectionError("Connection closed during recv") from None
                 continue
             if not chunk:
                 raise ConnectionError("Connection closed during recv")

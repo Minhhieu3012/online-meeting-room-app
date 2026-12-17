@@ -295,7 +295,7 @@ See [`.env.example`](.env.example) for a complete template covering Docker Compo
 
 Run linting, static typechecking, and the automated test suite with strict deprecation checks and coverage (matching [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
 ```sh
-ruff check backend server gateway tests
+ruff check .
 mypy backend
 pytest -v -W error::DeprecationWarning --cov=backend --cov=server --cov=gateway --cov-report=term-missing
 ```

@@ -67,19 +67,3 @@ def get_rooms_snapshot() -> List[Dict[str, Any]]:
         {"name": name, "users": len(users)}
         for name, users in sorted(tcp_state.rooms.items(), key=lambda kv: kv[0])
     ]
-
-
-def get_user_room(username: str) -> Optional[str]:
-    """Return the current room of username, or None."""
-    client = tcp_state.clients.get(username)
-    return client.room if client is not None else None
-
-
-def list_rooms() -> List[str]:
-    """Return sorted list of all active room names."""
-    return sorted(tcp_state.rooms.keys())
-
-
-def list_users(room: str) -> List[str]:
-    """Return sorted list of usernames in a room."""
-    return sorted(tcp_state.rooms.get(room, set()))
