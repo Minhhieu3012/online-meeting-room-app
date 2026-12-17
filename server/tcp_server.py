@@ -2,11 +2,12 @@ import asyncio
 import base64
 import logging
 import re
+import ssl
 from typing import Optional
 
 from . import rooms as room_mgr
 from . import tcp_state
-from .auth import create_session, end_session, login_or_register, touch_session
+from .auth import async_login_or_register, create_session, end_session, touch_session
 from .protocol import read_any, send_msg
 from .routing import broadcast_rooms_update, send_to_client, send_to_room, send_to_user
 from .tcp_state import Client
@@ -117,7 +118,7 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                     )
                     continue
 
-                ok, message = login_or_register(req_user, password)
+                ok, message = await async_login_or_register(req_user, password)
                 if not ok:
                     await _send_reply(
                         client,
@@ -126,10 +127,19 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                     )
                     continue
 
+                if req_user in tcp_state.clients:
+                    await _send_reply(
+                        client,
+                        writer,
+                        {"ok": False, "type": "error", "error": "Username in use"},
+                    )
+                    continue
+
                 token, key = create_session(req_user)
                 username = req_user
                 aes_key = key
                 client = Client(username=username, writer=writer, aes_key=aes_key)
+                client.start_writer()
                 tcp_state.clients[username] = client
 
                 sent = await send_to_client(
@@ -182,16 +192,18 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 old_room, current_users = room_mgr.join_room(username, r)
                 logger.debug("[TCP] %s joined room=%s (old_room=%s)", username, r, old_room)
 
-                await send_to_client(
-                    client,
-                    {
-                        "ok": True,
-                        "id": msg.get("id"),
-                        "type": "join_room_ok",
-                        "room": r,
-                        "users": current_users,
-                    },
-                )
+                media_key = room_mgr.get_room_media_key(r)
+                join_resp = {
+                    "ok": True,
+                    "id": msg.get("id"),
+                    "type": "join_room_ok",
+                    "room": r,
+                    "users": current_users,
+                }
+                if media_key is not None:
+                    join_resp["media_key_b64"] = base64.b64encode(media_key).decode()
+
+                await send_to_client(client, join_resp)
 
                 if old_room:
                     await send_to_room(
@@ -408,6 +420,11 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                     except Exception:
                         pass
         finally:
+            if client is not None:
+                try:
+                    await client.stop_writer(drain=True)
+                except Exception:
+                    pass
             try:
                 writer.close()
                 await writer.wait_closed()
@@ -415,9 +432,14 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 pass
 
 
-async def main(host="0.0.0.0", port=8888):
-    server = await asyncio.start_server(handle_client, host, port)
-    logger.info("[TCP] Server on %s:%s", host, port)
+async def main(
+    host: str = "0.0.0.0",
+    port: int = 8888,
+    ssl_context: Optional[ssl.SSLContext] = None,
+):
+    server = await asyncio.start_server(handle_client, host, port, ssl=ssl_context)
+    tag = "[TCP+TLS]" if ssl_context is not None else "[TCP]"
+    logger.info("%s Server on %s:%s", tag, host, port)
     async with server:
         await server.serve_forever()
 

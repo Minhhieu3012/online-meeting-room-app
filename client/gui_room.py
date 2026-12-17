@@ -8,6 +8,7 @@ ngăn kéo phải thu gọn được (Chat / Mọi người), thanh âm thanh v�
 """
 from __future__ import annotations
 
+import inspect
 import io
 import logging
 import math
@@ -104,6 +105,42 @@ SELF_TILE_KEY = "\x00self"
 INFO_BANNER_TEXT = "Tin nhắn chỉ hiển thị cho người tham gia trong cuộc gọi hiện tại."
 WAITING_HINT_TEXT = "Đang chờ người khác tham gia..."
 CAM_OFF_CAPTION = "Camera đang tắt"
+
+
+def _supports_kwarg(fn: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return True
+    return name in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def _supports_token_kwarg(fn: Any) -> bool:
+    return _supports_kwarg(fn, "token")
+
+
+def _app_token(app: Any) -> str:
+    app_dict = getattr(app, "__dict__", None)
+    if isinstance(app_dict, dict) and "token" in app_dict:
+        return str(app_dict.get("token") or "")
+    try:
+        return str(getattr(app, "token", "") or "")
+    except RecursionError:
+        return ""
+
+
+def _app_media_key(app: Any) -> Optional[bytes]:
+    app_dict = getattr(app, "__dict__", None)
+    if isinstance(app_dict, dict) and "media_key" in app_dict:
+        key = app_dict.get("media_key")
+        return bytes(key) if isinstance(key, (bytes, bytearray)) else None
+    try:
+        key = getattr(app, "media_key", None)
+        return bytes(key) if isinstance(key, (bytes, bytearray)) else None
+    except RecursionError:
+        return None
 
 
 def compute_aspect_fit(
@@ -950,6 +987,8 @@ class RoomView(ttk.Frame):
         host, port = self._video_endpoint()
         room = getattr(self.app, "room", None) or "default"
         user = getattr(self.app, "username", None) or "guest"
+        token = _app_token(self.app)
+        media_key = _app_media_key(self.app)
         try:
             client = VideoCallClient(
                 host,
@@ -958,7 +997,12 @@ class RoomView(ttk.Frame):
                 on_local_frame=self._on_local_frame,
                 on_error=self._on_video_error,
             )
-            client.start(room, user, cam_enabled=False)
+            start_kwargs: Dict[str, Any] = {"cam_enabled": False}
+            if _supports_kwarg(client.start, "token"):
+                start_kwargs["token"] = token
+            if _supports_kwarg(client.start, "media_key"):
+                start_kwargs["media_key"] = media_key
+            client.start(room, user, **start_kwargs)
             self.vclient = client
             self.cam_visible = False
             self.btn_cam.configure(text="🎥  Bật cam", style="MeetMediaOff.TButton")
@@ -1051,6 +1095,8 @@ class RoomView(ttk.Frame):
 
         if self.vclient is None:
             host, port = self._video_endpoint()
+            token = _app_token(self.app)
+            media_key = _app_media_key(self.app)
             try:
                 client = VideoCallClient(
                     host,
@@ -1059,10 +1105,15 @@ class RoomView(ttk.Frame):
                     on_local_frame=self._on_local_frame,
                     on_error=self._on_video_error,
                 )
+                start_kwargs: Dict[str, Any] = {"cam_enabled": False}
+                if _supports_kwarg(client.start, "token"):
+                    start_kwargs["token"] = token
+                if _supports_kwarg(client.start, "media_key"):
+                    start_kwargs["media_key"] = media_key
                 client.start(
                     self.app.room or "default",
                     self.app.username or "guest",
-                    cam_enabled=False,
+                    **start_kwargs,
                 )
                 self.vclient = client
                 self._in_room = True

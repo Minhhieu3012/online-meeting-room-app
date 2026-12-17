@@ -5,10 +5,12 @@ import asyncio
 import argparse
 import logging
 import signal
+import ssl
 import sys
 
 # Import server components
 from server.tcp_server import main as tcp_main
+from server.tls import create_client_ssl_context, create_server_ssl_context
 from server.udp_server import UDPServer
 from gateway.ws_gateway import Gateway
 from server import config as config_server
@@ -29,6 +31,12 @@ class HPHMeetingSystem:
         udp_port: int,
         gateway_port: int,
         udp_video_port: int | None = None,
+        ssl_context: ssl.SSLContext | None = None,
+        tcp_client_ssl_context: ssl.SSLContext | None = None,
+        udp_require_auth: bool | None = None,
+        tls_enabled: bool = False,
+        tls_cert: str | None = None,
+        tls_key: str | None = None,
     ):
         self.tcp_task: asyncio.Task | None = None
         self.udp_task: asyncio.Task | None = None
@@ -41,11 +49,29 @@ class HPHMeetingSystem:
             udp_video_port if udp_video_port is not None else config_server.UDP_PORT_VIDEO
         )
         self.gateway_port = gateway_port
+        self.udp_require_auth: bool = (
+            config_server.UDP_REQUIRE_AUTH if udp_require_auth is None else bool(udp_require_auth)
+        )
+
+        if ssl_context is None and tls_enabled:
+            cert = tls_cert if tls_cert is not None else config_server.TLS_CERTFILE
+            key = tls_key if tls_key is not None else config_server.TLS_KEYFILE
+            if not cert or not key:
+                raise ValueError(
+                    "TLS is enabled but certificate and key paths are required "
+                    "(--tls-cert / --tls-key or HPH_TLS_CERT / HPH_TLS_KEY)"
+                )
+            ssl_context = create_server_ssl_context(cert, key)
+            if tcp_client_ssl_context is None:
+                tcp_client_ssl_context = create_client_ssl_context(cafile=cert)
+
+        self.ssl_context = ssl_context
+        self.tcp_client_ssl_context = tcp_client_ssl_context
 
     async def start_tcp_server(self):
         logger.info("Starting TCP server...")
         try:
-            await tcp_main(self.server_host, self.tcp_port)
+            await tcp_main(self.server_host, self.tcp_port, ssl_context=self.ssl_context)
         except asyncio.CancelledError:
             logger.info("TCP server task cancelled")
             raise
@@ -59,6 +85,7 @@ class HPHMeetingSystem:
                 host=self.server_host,
                 voice_port=self.udp_port,
                 video_port=self.udp_video_port,
+                require_auth=self.udp_require_auth,
             )
             await udp_server.start()
         except asyncio.CancelledError:
@@ -83,6 +110,8 @@ class HPHMeetingSystem:
                 udp_host=connect_host,
                 udp_voice_port=self.udp_port,
                 udp_video_port=self.udp_video_port,
+                ssl_context=self.ssl_context,
+                tcp_ssl_context=self.tcp_client_ssl_context,
             )
             await gateway.start()
         except asyncio.CancelledError:
@@ -173,15 +202,55 @@ async def main():
     parser.add_argument("--udp-video-port", type=int, default=config_server.UDP_PORT_VIDEO)
     parser.add_argument("--gateway-port", type=int, default=config_server.GATEWAY_PORT)
 
+    tls_group = parser.add_mutually_exclusive_group()
+    tls_group.add_argument(
+        "--tls-enabled",
+        dest="tls_enabled",
+        action="store_true",
+        help="Enable TLS for TCP server and WSS for WebSocket gateway",
+    )
+    tls_group.add_argument(
+        "--no-tls",
+        dest="tls_enabled",
+        action="store_false",
+        help="Disable TLS",
+    )
+    parser.set_defaults(tls_enabled=config_server.TLS_ENABLED)
+    parser.add_argument("--tls-cert", default=config_server.TLS_CERTFILE)
+    parser.add_argument("--tls-key", default=config_server.TLS_KEYFILE)
+
+    udp_auth_group = parser.add_mutually_exclusive_group()
+    udp_auth_group.add_argument(
+        "--udp-require-auth",
+        dest="udp_require_auth",
+        action="store_true",
+        help="Require session token authentication on UDP media control packets",
+    )
+    udp_auth_group.add_argument(
+        "--no-udp-require-auth",
+        dest="udp_require_auth",
+        action="store_false",
+        help="Disable UDP session token verification",
+    )
+    parser.set_defaults(udp_require_auth=config_server.UDP_REQUIRE_AUTH)
+
     args = parser.parse_args()
 
-    system = HPHMeetingSystem(
-        args.host,
-        args.tcp_port,
-        args.udp_port,
-        args.gateway_port,
-        udp_video_port=args.udp_video_port,
-    )
+    try:
+        system = HPHMeetingSystem(
+            args.host,
+            args.tcp_port,
+            args.udp_port,
+            args.gateway_port,
+            udp_video_port=args.udp_video_port,
+            udp_require_auth=args.udp_require_auth,
+            tls_enabled=args.tls_enabled,
+            tls_cert=args.tls_cert,
+            tls_key=args.tls_key,
+        )
+    except (ValueError, FileNotFoundError, ssl.SSLError) as e:
+        logger.error("Configuration error: %s", e)
+        sys.exit(2)
     setup_signal_handlers(system)
 
     try:

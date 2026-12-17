@@ -4,14 +4,22 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import socket
+import ssl
 import struct
+import time
 
 import pytest
 
 import server.auth as server_auth
 import server.tcp_state as tcp_state
 from server.protocol import MAX_MSG_SIZE
-from server.tcp_server import MAX_CHAT_LEN
+from server.tcp_server import MAX_CHAT_LEN, main as tcp_main
+from server.tls import (
+    create_client_ssl_context,
+    create_server_ssl_context,
+    generate_self_signed_cert,
+)
 from tests.conftest import AsyncTCPTestClient, pack_length_header, start_test_tcp_server
 
 
@@ -386,6 +394,143 @@ def test_multi_room_lobby_push_room_switch_disconnect_and_dm():
             await lobby_watcher.close()
             await alice.close()
             await bob.close()
+            srv.close()
+            await srv.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def _pick_free_tcp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_tcp_server_tls_handshake_chat_and_plaintext_rejected(tmp_path):
+    cert_path, key_path = generate_self_signed_cert(
+        tmp_path / "server.crt",
+        tmp_path / "server.key",
+    )
+    srv_ctx = create_server_ssl_context(str(cert_path), str(key_path))
+    cli_ctx = create_client_ssl_context(cafile=str(cert_path))
+
+    async def scenario():
+        port = _pick_free_tcp_port()
+        srv_task = asyncio.create_task(tcp_main("127.0.0.1", port, ssl_context=srv_ctx))
+        # Yield to let tcp_main bind/listen before connecting (avoids Windows SYN retry delay)
+        await asyncio.sleep(0.05)
+        # Wait until TLS server accepts connections
+        alice = None
+        for _ in range(50):
+            try:
+                alice = await AsyncTCPTestClient.connect("127.0.0.1", port, ssl_context=cli_ctx)
+                break
+            except OSError:
+                await asyncio.sleep(0.02)
+        assert alice is not None, "TLS TCP server did not start accepting connections"
+        bob = await AsyncTCPTestClient.connect("127.0.0.1", port, ssl_context=cli_ctx)
+        plain = await AsyncTCPTestClient.connect("127.0.0.1", port)
+        try:
+            assert (await alice.login("tls_alice", "pw"))["ok"] is True
+            assert (await bob.login("tls_bob", "pw"))["ok"] is True
+
+            # Bounded per-client writer task must be active for logged-in clients
+            assert tcp_state.clients["tls_alice"].writer_task is not None
+            assert not tcp_state.clients["tls_alice"].writer_task.done()
+
+            await alice.send({"type": "join_room", "payload": {"room": "tls_room"}})
+            await alice.recv_until(lambda m: m.get("type") == "join_room_ok")
+            await bob.send({"type": "join_room", "payload": {"room": "tls_room"}})
+            await bob.recv_until(lambda m: m.get("type") == "join_room_ok")
+
+            await alice.send({"type": "chat", "payload": {"text": "hello over TLS"}})
+            got = await bob.recv_until(lambda m: m.get("type") == "chat")
+            assert got["from"] == "tls_alice"
+            assert got["payload"]["text"] == "hello over TLS"
+
+            # Plaintext client sending raw data to TLS server fails handshake cleanly without crashing server
+            try:
+                await plain.send({"type": "login", "payload": {"username": "plain_bad", "password": "pw"}}, force_plain=True)
+                data = await asyncio.wait_for(plain.reader.read(4096), timeout=1.5)
+                # Either EOF or TLS alert followed by EOF
+                if data:
+                    eof = await asyncio.wait_for(plain.reader.read(4096), timeout=1.5)
+                    assert eof == b""
+            except (ConnectionError, OSError, asyncio.IncompleteReadError):
+                pass
+            assert "plain_bad" not in tcp_state.clients
+
+            # TLS server and existing clients remain completely healthy
+            await bob.send({"type": "chat", "payload": {"text": "still alive"}})
+            got2 = await alice.recv_until(lambda m: m.get("type") == "chat")
+            assert got2["from"] == "tls_bob"
+            assert got2["payload"]["text"] == "still alive"
+        finally:
+            await plain.close()
+            await alice.close()
+            await bob.close()
+            srv_task.cancel()
+            await asyncio.gather(srv_task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_tcp_login_async_nonblocking_and_concurrent_race(monkeypatch):
+    orig_login = server_auth.login_or_register
+
+    def slow_login(username: str, password: str):
+        time.sleep(0.18)
+        return orig_login(username, password)
+
+    monkeypatch.setattr(server_auth, "login_or_register", slow_login)
+
+    async def scenario():
+        srv, port = await start_test_tcp_server()
+        c1 = await AsyncTCPTestClient.connect("127.0.0.1", port)
+        c2 = await AsyncTCPTestClient.connect("127.0.0.1", port)
+        try:
+            ticks = 0
+            stop_ticker = False
+
+            async def ticker():
+                nonlocal ticks
+                while not stop_ticker:
+                    ticks += 1
+                    await asyncio.sleep(0.01)
+
+            ticker_task = asyncio.create_task(ticker())
+            try:
+                r1, r2 = await asyncio.gather(
+                    c1.login("race_user", "pw123"),
+                    c2.login("race_user", "pw123"),
+                )
+            finally:
+                stop_ticker = True
+                await ticker_task
+
+            # Event loop stayed responsive while login ran in worker thread
+            assert ticks >= 5, f"Event loop blocked during login (only {ticks} ticks)"
+
+            # Exactly one concurrent login for the same username succeeds; the other gets Username in use
+            results = [r1, r2]
+            ok_results = [r for r in results if r.get("ok") is True]
+            err_results = [r for r in results if r.get("ok") is False]
+            assert len(ok_results) == 1
+            assert len(err_results) == 1
+            assert "in use" in err_results[0]["error"].lower()
+
+            winner = c1 if r1.get("ok") else c2
+            loser = c2 if r1.get("ok") else c1
+            await loser.close()
+            await asyncio.sleep(0.05)
+
+            assert "race_user" in tcp_state.clients
+            await winner.send({"type": "list_rooms", "payload": {}})
+            rooms_resp = await winner.recv()
+            assert rooms_resp == {"ok": True, "type": "rooms", "rooms": []}
+        finally:
+            await c1.close()
+            await c2.close()
             srv.close()
             await srv.wait_closed()
 

@@ -5,8 +5,9 @@ import struct
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, Optional, Set, Tuple, Union
 
+from . import auth as auth_server
 from . import config as config_server
 
 logger = logging.getLogger("UDPServer")
@@ -177,6 +178,7 @@ class _UDPRateLimiter:
 class RoomState:
     users: Dict[Address, str] = field(default_factory=dict)  # addr -> username
     last_seen: Dict[Address, float] = field(default_factory=dict)
+    tokens: Dict[Address, str] = field(default_factory=dict)  # addr -> session token
 
 
 class _UDPWorker:
@@ -190,9 +192,19 @@ class _UDPWorker:
         max_bps: Optional[float] = None,
         burst_bytes: Optional[float] = None,
         rate_limit: RateLimitSpec = None,
+        require_auth: Optional[bool] = None,
+        token_validator: Optional[Callable[[str, str], bool]] = None,
     ) -> None:
         self.host = host
         self.media_type = media_type
+        self.require_auth: bool = (
+            bool(getattr(config_server, "UDP_REQUIRE_AUTH", True))
+            if require_auth is None
+            else bool(require_auth)
+        )
+        self.token_validator: Callable[[str, str], bool] = (
+            token_validator if token_validator is not None else auth_server.verify_token
+        )
 
         default_rl = (
             VOICE_DEFAULT_RATE_LIMIT
@@ -282,10 +294,20 @@ class _UDPWorker:
         if rs is not None:
             rs.users.pop(addr, None)
             rs.last_seen.pop(addr, None)
+            rs.tokens.pop(addr, None)
             if not rs.users:
                 self.rooms.pop(target_room, None)
         if self.addr_room.get(addr) == target_room:
             self.addr_room.pop(addr, None)
+
+    @staticmethod
+    def _decode_token(payload: bytes) -> str:
+        if not payload:
+            return ""
+        try:
+            return payload.decode("utf-8")
+        except UnicodeDecodeError:
+            return ""
 
     def _broadcast(self, room: str, payload: bytes, exclude: Optional[Address] = None) -> None:
         state = self.rooms.get(room)
@@ -334,23 +356,44 @@ class _UDPWorker:
             now = time.time()
 
             if mtype in (MSG_JOIN, MSG_KEEPALIVE):
+                token = ""
+                if self.require_auth:
+                    token = self._decode_token(payload)
+                    if not token or not self.token_validator(user, token):
+                        continue
                 prev_room = self.addr_room.get(addr)
                 if prev_room and prev_room != room:
                     self._remove_addr_from_room(addr, prev_room)
                 rs = self.rooms.setdefault(room, RoomState())
                 rs.users[addr] = user
                 rs.last_seen[addr] = now
+                if self.require_auth:
+                    rs.tokens[addr] = token
                 self.addr_room[addr] = room
                 continue
 
             if mtype == MSG_LEAVE:
+                if self.require_auth:
+                    rs = self.rooms.get(room)
+                    if rs is None or addr not in rs.users or rs.users[addr] != user:
+                        continue
+                    token = self._decode_token(payload)
+                    if not token:
+                        continue
+                    if not (self.token_validator(user, token) or token == rs.tokens.get(addr)):
+                        continue
                 self._remove_addr_from_room(addr, room)
                 continue
 
             if mtype == self.media_type:
                 rs = self.rooms.get(room)
-                if rs is None or addr not in rs.users:
+                if rs is None or addr not in rs.users or rs.users[addr] != user:
                     continue
+                if self.require_auth:
+                    tok = rs.tokens.get(addr, "")
+                    if not tok or not self.token_validator(user, tok):
+                        self._remove_addr_from_room(addr, room)
+                        continue
                 rs.last_seen[addr] = now
                 self._broadcast(room, data, exclude=addr)
 
@@ -364,6 +407,7 @@ class _UDPWorker:
             for addr in dead:
                 rs.users.pop(addr, None)
                 rs.last_seen.pop(addr, None)
+                rs.tokens.pop(addr, None)
                 if self.addr_room.get(addr) == room:
                     self.addr_room.pop(addr, None)
             if not rs.users:
@@ -387,6 +431,8 @@ class UDPServer:
         video_port: Optional[int] = None,
         voice_rate_limit: RateLimitSpec = None,
         video_rate_limit: RateLimitSpec = None,
+        require_auth: Optional[bool] = None,
+        token_validator: Optional[Callable[[str, str], bool]] = None,
     ) -> None:
         host = host or getattr(config_server, "SERVER_HOST", "0.0.0.0")
         if voice_port is None:
@@ -398,17 +444,26 @@ class UDPServer:
         if video_port is None:
             video_port = getattr(config_server, "UDP_PORT_VIDEO", 10000)
 
+        self.require_auth: bool = (
+            bool(getattr(config_server, "UDP_REQUIRE_AUTH", True))
+            if require_auth is None
+            else bool(require_auth)
+        )
         self.voice = _UDPWorker(
             host,
             int(voice_port),
             MSG_VOICE,
             rate_limit=voice_rate_limit,
+            require_auth=self.require_auth,
+            token_validator=token_validator,
         )
         self.video = _UDPWorker(
             host,
             int(video_port),
             MSG_VIDEO,
             rate_limit=video_rate_limit,
+            require_auth=self.require_auth,
+            token_validator=token_validator,
         )
 
     async def start(self) -> None:

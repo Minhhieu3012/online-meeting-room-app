@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 
+import pytest
 import websockets
 
 import server.auth as server_auth
@@ -19,6 +20,11 @@ from media.voice_chat import (
 )
 from gateway.ws_gateway import CHANNEL_VIDEO, CHANNEL_VOICE, Gateway
 from main import HPHMeetingSystem
+from server.tls import (
+    create_client_ssl_context,
+    create_server_ssl_context,
+    generate_self_signed_cert,
+)
 from server.udp_server import UDPServer
 from tests.conftest import AsyncTCPTestClient, PROJECT_ROOT, start_test_tcp_server
 
@@ -140,12 +146,16 @@ def test_gateway_ws_to_tcp_and_udp_end_to_end_with_0_0_0_0_host():
                 assert got_ws["from"] == "tcp_bob"
                 assert got_ws["payload"]["text"] == "hello from tcp"
 
-                # 3) Binary UDP Voice Relay (0x01)
+                # 3) Binary UDP Voice Relay (0x01) — pass real login session tokens
+                assert tcp_peer.token
+                tcp_bob_tok = tcp_peer.token.encode("utf-8")
+                ws_alice_tok = login_resp["token"].encode("utf-8")
+
                 udp_voice_peer.sendto(
-                    pack_hph1(MSG_JOIN, "gw_room", "tcp_bob", 0, b""),
+                    pack_hph1(MSG_JOIN, "gw_room", "tcp_bob", 0, tcp_bob_tok),
                     ("127.0.0.1", udp_srv.voice.port),
                 )
-                await ws.send(bytes([CHANNEL_VOICE]) + pack_hph1(MSG_JOIN, "gw_room", "ws_alice", 0, b""))
+                await ws.send(bytes([CHANNEL_VOICE]) + pack_hph1(MSG_JOIN, "gw_room", "ws_alice", 0, ws_alice_tok))
                 await asyncio.sleep(0.08)
 
                 ws_voice_pkt = pack_hph1(MSG_VOICE, "gw_room", "ws_alice", 1, b"ws_voice_pcm")
@@ -166,10 +176,10 @@ def test_gateway_ws_to_tcp_and_udp_end_to_end_with_0_0_0_0_host():
 
                 # 4) Binary UDP Video Relay (0x02)
                 udp_video_peer.sendto(
-                    pack_hph1(MSG_JOIN, "gw_room", "tcp_bob", 0, b""),
+                    pack_hph1(MSG_JOIN, "gw_room", "tcp_bob", 0, tcp_bob_tok),
                     ("127.0.0.1", udp_srv.video.port),
                 )
-                await ws.send(bytes([CHANNEL_VIDEO]) + pack_hph1(MSG_JOIN, "gw_room", "ws_alice", 0, b""))
+                await ws.send(bytes([CHANNEL_VIDEO]) + pack_hph1(MSG_JOIN, "gw_room", "ws_alice", 0, ws_alice_tok))
                 await asyncio.sleep(0.08)
 
                 ws_video_pkt = pack_hph1(MSG_VIDEO, "gw_room", "ws_alice", 1, b"\x00\x00\x00\x01\x00\x00\x00\x01jpgdata")
@@ -274,4 +284,194 @@ def test_main_hph_meeting_system_start_all_and_clean_shutdown():
             assert system.running is False
 
     asyncio.run(scenario())
+
+
+def test_gateway_blocks_unauthenticated_binary_udp_frames():
+    """Unauthenticated WS clients must NOT have binary UDP frames relayed to UDP ports."""
+    async def scenario():
+        tcp_srv, tcp_port = await start_test_tcp_server(host="127.0.0.1", port=0)
+        # Disable UDPServer auth here to prove the Gateway itself enforces auth on binary relay
+        udp_srv = UDPServer(host="127.0.0.1", voice_port=0, video_port=0, require_auth=False)
+        udp_srv.voice.start()
+        udp_srv.video.start()
+
+        gw = Gateway(
+            tcp_host="127.0.0.1",
+            tcp_port=tcp_port,
+            web_port=0,
+            host="127.0.0.1",
+            udp_host="127.0.0.1",
+            udp_voice_port=udp_srv.voice.port,
+            udp_video_port=udp_srv.video.port,
+        )
+        gw_task = asyncio.create_task(gw.start())
+        for _ in range(50):
+            if gw._server is not None and gw.web_port != 0:
+                break
+            await asyncio.sleep(0.02)
+        assert gw.web_port != 0
+
+        udp_voice_peer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp_voice_peer.bind(("127.0.0.1", 0))
+        udp_voice_peer.settimeout(0.25)
+
+        try:
+            udp_voice_peer.sendto(
+                pack_hph1(MSG_JOIN, "sec_room", "listener", 0, b""),
+                ("127.0.0.1", udp_srv.voice.port),
+            )
+            await asyncio.sleep(0.05)
+
+            ws_url = f"ws://127.0.0.1:{gw.web_port}"
+            async with websockets.connect(ws_url) as ws:
+                # Before login: send binary voice & video JOIN + media frames
+                await ws.send(bytes([CHANNEL_VOICE]) + pack_hph1(MSG_JOIN, "sec_room", "intruder", 0, b""))
+                await ws.send(bytes([CHANNEL_VOICE]) + pack_hph1(MSG_VOICE, "sec_room", "intruder", 1, b"spoof"))
+                await ws.send(bytes([CHANNEL_VIDEO]) + pack_hph1(MSG_JOIN, "sec_room", "intruder", 0, b""))
+                await ws.send(bytes([CHANNEL_VIDEO]) + pack_hph1(MSG_VIDEO, "sec_room", "intruder", 1, b"spoofv"))
+                await asyncio.sleep(0.1)
+
+                assert "intruder" not in udp_srv.voice.rooms.get("sec_room", type("R", (), {"users": {}})()).users.values()
+                assert udp_srv.video.rooms == {}
+                with pytest.raises(socket.timeout):
+                    await asyncio.to_thread(udp_voice_peer.recvfrom, 65535)
+
+                # After login_ok: binary UDP frames ARE relayed
+                await ws.send(json.dumps({"type": "login", "payload": {"username": "authed_ws", "password": "pw"}}))
+                login_resp = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+                assert login_resp["ok"] is True
+
+                await ws.send(bytes([CHANNEL_VOICE]) + pack_hph1(MSG_JOIN, "sec_room", "authed_ws", 0, b""))
+                await asyncio.sleep(0.05)
+                voice_pkt = pack_hph1(MSG_VOICE, "sec_room", "authed_ws", 2, b"legit_audio")
+                await ws.send(bytes([CHANNEL_VOICE]) + voice_pkt)
+                udp_voice_peer.settimeout(1.5)
+                got, _ = await asyncio.to_thread(udp_voice_peer.recvfrom, 65535)
+                assert got == voice_pkt
+        finally:
+            udp_voice_peer.close()
+            gw_task.cancel()
+            await asyncio.gather(gw_task, return_exceptions=True)
+            udp_srv.stop()
+            tcp_srv.close()
+            await tcp_srv.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_gateway_wss_to_tls_tcp_end_to_end(tmp_path):
+    """End-to-end WSS (wss://) -> TLS TCP server login and bidirectional chat."""
+    cert_path, key_path = generate_self_signed_cert(
+        tmp_path / "gw.crt",
+        tmp_path / "gw.key",
+    )
+    srv_ctx = create_server_ssl_context(str(cert_path), str(key_path))
+    cli_ctx = create_client_ssl_context(cafile=str(cert_path))
+
+    async def scenario():
+        tcp_srv, tcp_port = await start_test_tcp_server(host="127.0.0.1", port=0, ssl_context=srv_ctx)
+        gw = Gateway(
+            tcp_host="127.0.0.1",
+            tcp_port=tcp_port,
+            web_port=0,
+            host="127.0.0.1",
+            ssl_context=srv_ctx,
+            tcp_ssl_context=cli_ctx,
+        )
+        gw_task = asyncio.create_task(gw.start())
+        for _ in range(50):
+            if gw._server is not None and gw.web_port != 0:
+                break
+            await asyncio.sleep(0.02)
+        assert gw.web_port != 0
+
+        tcp_peer = await AsyncTCPTestClient.connect("127.0.0.1", tcp_port, ssl_context=cli_ctx)
+        try:
+            assert (await tcp_peer.login("tls_tcp_bob", "pw"))["ok"] is True
+
+            wss_url = f"wss://127.0.0.1:{gw.web_port}"
+            async with websockets.connect(wss_url, ssl=cli_ctx) as ws:
+                await ws.send(json.dumps({"type": "login", "payload": {"username": "wss_alice", "password": "pw"}}))
+                login_resp = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+                assert login_resp["ok"] is True and login_resp["type"] == "login_ok"
+
+                await ws.send(json.dumps({"type": "join_room", "payload": {"room": "tls_room"}}))
+                join_ok = None
+                for _ in range(5):
+                    m = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+                    if m.get("type") == "join_room_ok":
+                        join_ok = m
+                        break
+                assert join_ok is not None
+
+                await tcp_peer.send({"type": "join_room", "payload": {"room": "tls_room"}})
+                await tcp_peer.recv_until(lambda m: m.get("type") == "join_room_ok")
+
+                await ws.send(json.dumps({"type": "chat", "payload": {"text": "hello wss"}}))
+                got_tcp = await tcp_peer.recv_until(lambda m: m.get("type") == "chat")
+                assert got_tcp["from"] == "wss_alice"
+                assert got_tcp["payload"]["text"] == "hello wss"
+
+                await tcp_peer.send({"type": "chat", "payload": {"text": "hello tls tcp"}})
+                got_ws = None
+                for _ in range(5):
+                    raw = await asyncio.wait_for(ws.recv(), timeout=2.0)
+                    m = json.loads(raw)
+                    if m.get("type") == "chat":
+                        got_ws = m
+                        break
+                assert got_ws is not None
+                assert got_ws["from"] == "tls_tcp_bob"
+                assert got_ws["payload"]["text"] == "hello tls tcp"
+        finally:
+            await tcp_peer.close()
+            gw_task.cancel()
+            await asyncio.gather(gw_task, return_exceptions=True)
+            tcp_srv.close()
+            await tcp_srv.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_main_hph_meeting_system_tls_fails_fast_without_cert_key(tmp_path):
+    """HPHMeetingSystem must fail fast when TLS is enabled without valid cert/key."""
+    with pytest.raises(ValueError):
+        HPHMeetingSystem(
+            "127.0.0.1",
+            8888,
+            9999,
+            8765,
+            tls_enabled=True,
+            tls_cert="",
+            tls_key="",
+        )
+
+    with pytest.raises(FileNotFoundError):
+        HPHMeetingSystem(
+            "127.0.0.1",
+            8888,
+            9999,
+            8765,
+            tls_enabled=True,
+            tls_cert=str(tmp_path / "missing.crt"),
+            tls_key=str(tmp_path / "missing.key"),
+        )
+
+    cert_path, key_path = generate_self_signed_cert(
+        tmp_path / "sys.crt",
+        tmp_path / "sys.key",
+    )
+    sys_tls = HPHMeetingSystem(
+        "127.0.0.1",
+        8888,
+        9999,
+        8765,
+        tls_enabled=True,
+        tls_cert=str(cert_path),
+        tls_key=str(key_path),
+        udp_require_auth=True,
+    )
+    assert sys_tls.ssl_context is not None
+    assert sys_tls.tcp_client_ssl_context is not None
+    assert sys_tls.udp_require_auth is True
 

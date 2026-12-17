@@ -8,6 +8,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from server.utils import AES_GCM_OVERHEAD, aes_decrypt, aes_encrypt
+
 try:
     from multiprocessing import shared_memory
 except Exception:
@@ -375,13 +377,17 @@ class _SharedCameraCapture:
                     pass
 
 
-def _pack(mtype: int, room: str, user: str, seq: int, payload: bytes) -> bytes:
+def _media_aad(mtype: int, room: str, user: str, seq: int) -> bytes:
     room_b = room.encode("utf-8")
     user_b = user.encode("utf-8")
     header = struct.pack(
         HDR_FMT, MAGIC, mtype, len(room_b), len(user_b), seq & 0xFFFFFFFF
     )
-    return header + room_b + user_b + payload
+    return header + room_b + user_b
+
+
+def _pack(mtype: int, room: str, user: str, seq: int, payload: bytes) -> bytes:
+    return _media_aad(mtype, room, user, seq) + payload
 
 
 def _parse(data: bytes):
@@ -409,13 +415,15 @@ def fragment_frame(
     user: str,
     frame_id: int,
     jpeg_bytes: bytes,
-    start_seq: int = 0,
+    start_seq: int = 1,
     mtu: int = MTU_LIMIT,
+    media_key: Optional[bytes] = None,
 ) -> List[bytes]:
     """Split a JPEG frame into HPH1 UDP datagrams each <= `mtu` bytes.
 
     Each MSG_VIDEO payload starts with FRAG_FMT (`!IHH`: frame_id, frag_idx, frag_total)
-    followed by the fragment slice of `jpeg_bytes`.
+    followed by the fragment slice of `jpeg_bytes`. When `media_key` is provided,
+    each fragment payload is encrypted with AES-256-GCM bound to the HPH1 header AAD.
     """
     if not jpeg_bytes:
         return []
@@ -425,6 +433,8 @@ def fragment_frame(
         raise ValueError("room and user must be non-empty")
 
     overhead = HDR_SIZE + len(room_b) + len(user_b) + FRAG_HDR_SIZE
+    if media_key is not None:
+        overhead += AES_GCM_OVERHEAD
     max_chunk = int(mtu) - overhead
     if max_chunk <= 0:
         raise ValueError(f"MTU ({mtu}) too small for headers ({overhead} bytes)")
@@ -440,7 +450,14 @@ def fragment_frame(
         chunk = jpeg_bytes[start:start + max_chunk]
         frag_hdr = struct.pack(FRAG_FMT, fid, frag_idx, frag_total)
         seq = (start_seq + frag_idx) & 0xFFFFFFFF
-        pkt = _pack(MSG_VIDEO, room, user, seq, frag_hdr + chunk)
+        payload = frag_hdr + chunk
+        if media_key is not None:
+            payload = aes_encrypt(
+                payload,
+                media_key,
+                aad=_media_aad(MSG_VIDEO, room, user, seq),
+            )
+        pkt = _pack(MSG_VIDEO, room, user, seq, payload)
         packets.append(pkt)
     return packets
 
@@ -597,17 +614,29 @@ class FrameReassembler:
         expected_room: Optional[str] = None,
         self_user: Optional[str] = None,
         now: Optional[float] = None,
+        media_key: Optional[bytes] = None,
     ) -> Optional[Tuple[str, bytes]]:
         parsed = _parse(data)
         if not parsed:
             return None
-        mtype, room, user, _seq, payload = parsed
+        mtype, room, user, seq, payload = parsed
         if mtype != MSG_VIDEO:
             return None
         if expected_room is not None and room != expected_room:
             return None
         if self_user is not None and user == self_user:
             return None
+        if media_key is not None:
+            try:
+                payload = aes_decrypt(
+                    payload,
+                    media_key,
+                    aad=_media_aad(mtype, room, user, seq),
+                )
+            except Exception:
+                with self._lock:
+                    self.dropped_invalid += 1
+                return None
         frame = self.add_fragment(user, payload, now=now)
         if frame is None:
             return None
@@ -634,6 +663,8 @@ class VideoCallClient:
         on_error: Optional[Callable[[str], None]] = None,
         target_fps: float = 15.0,
         shared_cam_name: Optional[str] = None,
+        token: str = "",
+        media_key: Optional[bytes] = None,
     ) -> None:
         self.host = host
         self.port = int(port)
@@ -643,6 +674,8 @@ class VideoCallClient:
 
         self.room = "default"
         self.user = "user"
+        self.token: str = token or ""
+        self.media_key: Optional[bytes] = media_key
         self._alive = False
         self._seq = 0
         self._frame_id = 0
@@ -786,9 +819,23 @@ class VideoCallClient:
                 return shared_cap
             raise phys_err
 
-    def start(self, room: str, user: str, cam_enabled: bool = False) -> None:
+    def _token_bytes(self) -> bytes:
+        return (getattr(self, "token", "") or "").encode("utf-8")
+
+    def start(
+        self,
+        room: str,
+        user: str,
+        cam_enabled: bool = False,
+        token: Optional[str] = None,
+        media_key: Optional[bytes] = None,
+    ) -> None:
         self.room = room
         self.user = user
+        if token is not None:
+            self.token = token
+        if media_key is not None:
+            self.media_key = media_key
         self._alive = True
         self.cam_visible = False
         self._reassembler.clear()
@@ -796,7 +843,7 @@ class VideoCallClient:
         if cam_enabled:
             self.set_cam_enabled(True)
 
-        join_pkt = _pack(MSG_JOIN, self.room, self.user, 0, b"")
+        join_pkt = _pack(MSG_JOIN, self.room, self.user, 0, self._token_bytes())
         for _ in range(2):
             try:
                 self.sock.sendto(join_pkt, (self.host, self.port))
@@ -856,7 +903,7 @@ class VideoCallClient:
         self.cam_visible = False
         try:
             self.sock.sendto(
-                _pack(MSG_LEAVE, self.room, self.user, 0, b""),
+                _pack(MSG_LEAVE, self.room, self.user, 0, self._token_bytes()),
                 (self.host, self.port),
             )
         except Exception:
@@ -921,7 +968,7 @@ class VideoCallClient:
             try:
                 if loop_start >= next_keep:
                     self.sock.sendto(
-                        _pack(MSG_KEEPALIVE, self.room, self.user, 0, b""),
+                        _pack(MSG_KEEPALIVE, self.room, self.user, 0, self._token_bytes()),
                         (self.host, self.port),
                     )
                     next_keep = loop_start + KEEPALIVE_INTERVAL
@@ -1034,6 +1081,7 @@ class VideoCallClient:
                     jpeg_bytes,
                     start_seq=start_seq,
                     mtu=MTU_LIMIT,
+                    media_key=getattr(self, "media_key", None),
                 )
                 for pkt in packets:
                     if not self._alive:
@@ -1085,6 +1133,7 @@ class VideoCallClient:
                 data,
                 expected_room=self.room,
                 self_user=self.user,
+                media_key=getattr(self, "media_key", None),
             )
             if result is not None and self._on_remote_frame is not None:
                 user, jpeg_bytes = result

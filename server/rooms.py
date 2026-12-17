@@ -1,6 +1,9 @@
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import tcp_state
+from .utils import generate_session_key
+
+# shortcut: room media key rotates on room recreation, not mid-call on participant leave; add rekey event if post-leave secrecy is needed.
 
 
 def create_room(room: str) -> bool:
@@ -9,8 +12,10 @@ def create_room(room: str) -> bool:
     Returns True if a new room was created, False if it already existed.
     """
     if room in tcp_state.rooms:
+        tcp_state.room_keys.setdefault(room, generate_session_key())
         return False
     tcp_state.rooms[room] = set()
+    tcp_state.room_keys.setdefault(room, generate_session_key())
     return True
 
 
@@ -25,6 +30,7 @@ def leave_room(username: str) -> Optional[str]:
         tcp_state.rooms[room].discard(username)
         if not tcp_state.rooms[room]:
             del tcp_state.rooms[room]
+            tcp_state.room_keys.pop(room, None)
     if client is not None:
         client.room = None
     return room
@@ -43,10 +49,16 @@ def join_room(username: str, room: str) -> Tuple[Optional[str], List[str]]:
         old_room = leave_room(username)
 
     tcp_state.rooms.setdefault(room, set()).add(username)
+    tcp_state.room_keys.setdefault(room, generate_session_key())
     if client is not None:
         client.room = room
 
     return old_room, sorted(tcp_state.rooms[room])
+
+
+def get_room_media_key(room: str) -> Optional[bytes]:
+    """Return the per-room 256-bit AES-GCM media key, or None if room does not exist."""
+    return tcp_state.room_keys.get(room)
 
 
 def get_rooms_snapshot() -> List[Dict[str, Any]]:

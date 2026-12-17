@@ -110,27 +110,33 @@ except Exception:
     AESGCM = None
     CRYPTO_AVAILABLE = False
 
+AES_GCM_NONCE_LEN = 12
+AES_GCM_TAG_LEN = 16
+AES_GCM_OVERHEAD = AES_GCM_NONCE_LEN + AES_GCM_TAG_LEN
+
 def generate_session_key() -> bytes:
     """Sinh khóa phiên 32 byte (256-bit)."""
     return os.urandom(32)
 
-def aes_encrypt(plaintext: bytes, key: bytes) -> bytes:
+def aes_encrypt(plaintext: bytes, key: bytes, aad: Optional[bytes] = None) -> bytes:
     """
     Mã hóa AES-GCM. Gói dữ liệu = nonce(12B) | ciphertext | tag(16B).
     """
     if not CRYPTO_AVAILABLE:
         raise RuntimeError("AES unavailable: install 'cryptography'")
     aes = AESGCM(key)
-    nonce = os.urandom(12)
-    ct = aes.encrypt(nonce, plaintext, associated_data=None)
+    nonce = os.urandom(AES_GCM_NONCE_LEN)
+    ct = aes.encrypt(nonce, plaintext, associated_data=aad)
     return nonce + ct
 
-def aes_decrypt(blob: bytes, key: bytes) -> bytes:
+def aes_decrypt(blob: bytes, key: bytes, aad: Optional[bytes] = None) -> bytes:
     if not CRYPTO_AVAILABLE:
         raise RuntimeError("AES unavailable: install 'cryptography'")
+    if len(blob) < AES_GCM_OVERHEAD:
+        raise ValueError("Ciphertext too short")
     aes = AESGCM(key)
-    nonce, ct = blob[:12], blob[12:]
-    return aes.decrypt(nonce, ct, associated_data=None)
+    nonce, ct = blob[:AES_GCM_NONCE_LEN], blob[AES_GCM_NONCE_LEN:]
+    return aes.decrypt(nonce, ct, associated_data=aad)
 
 # JSON helpers
 def read_json(path: str, default):

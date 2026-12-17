@@ -7,10 +7,13 @@ Chạy bằng:
 from __future__ import annotations
 
 import base64
+import inspect
 import json
 import logging
 import queue
+import select
 import socket
+import ssl
 import struct
 import threading
 import tkinter as tk
@@ -49,11 +52,26 @@ except Exception:  # fallback khi chạy trực tiếp file
 
 # --- config & crypto helpers ---
 from client import config as config_client
+from server.tls import create_client_ssl_context
 from server.utils import CRYPTO_AVAILABLE, aes_decrypt, aes_encrypt
 
 logger = logging.getLogger("HPH-Client")
 
 MAX_MSG_SIZE = 1024 * 1024  # 1 MB
+
+
+def _supports_kwarg(fn: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return True
+    return name in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def _supports_token_kwarg(fn: Any) -> bool:
+    return _supports_kwarg(fn, "token")
 
 
 # ============================ TCP JSON CLIENT ============================= #
@@ -62,9 +80,27 @@ class TCPJsonClient:
 
     MAX_MSG_SIZE = MAX_MSG_SIZE
 
-    def __init__(self, host: str, port: int) -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        tls_enabled: Optional[bool] = None,
+        tls_cafile: Optional[str] = None,
+        tls_insecure: Optional[bool] = None,
+        ssl_context: Optional[ssl.SSLContext] = None,
+    ) -> None:
         self.host = host
         self.port = int(port)
+        self.tls_enabled: bool = (
+            bool(config_client.TLS_ENABLED) if tls_enabled is None else bool(tls_enabled)
+        )
+        self.tls_cafile: str = (
+            str(config_client.TLS_CAFILE) if tls_cafile is None else str(tls_cafile)
+        )
+        self.tls_insecure: bool = (
+            bool(config_client.TLS_INSECURE) if tls_insecure is None else bool(tls_insecure)
+        )
+        self.ssl_context: Optional[ssl.SSLContext] = ssl_context
         self.sock: Optional[socket.socket] = None
         self.aes_key: Optional[bytes] = None
         self._rx_thread: Optional[threading.Thread] = None
@@ -118,9 +154,33 @@ class TCPJsonClient:
         allow_initial_timeout: bool = False,
     ) -> bytes:
         data = bytearray()
+        is_ssl = isinstance(sock, ssl.SSLSocket)
         while len(data) < n:
+            if not self._alive or self.sock is not sock:
+                raise ConnectionError("Connection closed during recv")
+            has_pending = False
+            if is_ssl:
+                with self._send_lock:
+                    if self.sock is not sock:
+                        raise ConnectionError("Connection closed during recv")
+                    has_pending = sock.pending() > 0
+            if not has_pending:
+                readable, _, _ = select.select([sock], [], [], 0.05)
+                if not readable:
+                    if allow_initial_timeout and len(data) == 0:
+                        raise socket.timeout()
+                    continue
             try:
-                chunk = sock.recv(n - len(data))
+                with self._send_lock:
+                    if self.sock is not sock:
+                        raise ConnectionError("Connection closed during recv")
+                    if is_ssl:
+                        sock.settimeout(0.1)
+                    try:
+                        chunk = sock.recv(n - len(data))
+                    finally:
+                        if is_ssl:
+                            sock.settimeout(5.0)
             except socket.timeout:
                 if allow_initial_timeout and len(data) == 0:
                     raise
@@ -171,8 +231,22 @@ class TCPJsonClient:
                 break
 
         self.aes_key = None
-        sock = socket.create_connection((self.host, self.port), timeout=5)
-        sock.settimeout(2.0)
+        raw_sock = socket.create_connection((self.host, self.port), timeout=5)
+        sock: socket.socket = raw_sock
+        if self.ssl_context is not None or self.tls_enabled:
+            try:
+                ctx = self.ssl_context or create_client_ssl_context(
+                    cafile=self.tls_cafile or None,
+                    insecure=self.tls_insecure,
+                )
+                sock = ctx.wrap_socket(raw_sock, server_hostname=self.host)
+            except Exception:
+                try:
+                    raw_sock.close()
+                except Exception:
+                    pass
+                raise
+        sock.settimeout(5.0)
         self.sock = sock
         self._alive = True
         self._rx_thread = threading.Thread(target=self._rx_loop, args=(sock,), daemon=True)
@@ -181,17 +255,26 @@ class TCPJsonClient:
     def close(self) -> None:
         self._alive = False
         sock = self.sock
+        rx_thread = self._rx_thread
         self.sock = None
         self.aes_key = None
+        self._rx_thread = None
+        if (
+            rx_thread is not None
+            and rx_thread is not threading.current_thread()
+            and rx_thread.is_alive()
+        ):
+            rx_thread.join(timeout=1.5)
         if sock is not None:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except Exception:
-                pass
-            try:
-                sock.close()
-            except Exception:
-                pass
+            with self._send_lock:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
+                try:
+                    sock.close()
+                except Exception:
+                    pass
 
     def _rx_loop(self, sock: socket.socket) -> None:
         while self._alive and self.sock is sock:
@@ -214,10 +297,11 @@ class TCPJsonClient:
                     self._alive = False
                     self.sock = None
                     self.aes_key = None
-                try:
-                    sock.close()
-                except Exception:
-                    pass
+                with self._send_lock:
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
                 if was_alive:
                     self._rx_queue.put({"type": "_disconnected", "error": str(e)})
                 break
@@ -249,7 +333,9 @@ class MeetingApp(tk.Tk):
         # Networking
         self.client = TCPJsonClient(config_client.SERVER_HOST, config_client.TCP_PORT)
         self.username: Optional[str] = None
+        self.token: Optional[str] = None
         self.room: Optional[str] = None
+        self.media_key: Optional[bytes] = None
         self.current_view: Optional[str] = None
         self._closing = False
         self._pump_job: Optional[str] = None
@@ -405,7 +491,14 @@ class MeetingApp(tk.Tk):
                 on_error=self._on_voice_error,
             )
             self._apply_audio_settings(voice)
-            voice.start(self.room, self.username or "user", mic_enabled=False)
+            token = self.__dict__.get("token") or ""
+            media_key = self.__dict__.get("media_key")
+            start_kwargs: dict[str, Any] = {"mic_enabled": False}
+            if _supports_kwarg(voice.start, "token"):
+                start_kwargs["token"] = token
+            if _supports_kwarg(voice.start, "media_key"):
+                start_kwargs["media_key"] = media_key
+            voice.start(self.room, self.username or "user", **start_kwargs)
             self.voice = voice
             self._apply_audio_settings(voice)
             self.mic_on = False
@@ -431,6 +524,8 @@ class MeetingApp(tk.Tk):
                 rv.reset_room()
             self.room = None
             self.username = None
+            self.token = None
+            self.media_key = None
             err = msg.get("error") or "Kết nối đã đóng"
             self.show("LoginView")
             lv = self.views.get("LoginView")
@@ -442,6 +537,7 @@ class MeetingApp(tk.Tk):
             err = msg.get("error", "Unknown error")
             if self.current_view == "LoginView":
                 self.username = None
+                self.token = None
                 lv = self.views.get("LoginView")
                 if lv is not None and hasattr(lv, "set_status"):
                     lv.set_status(err, ok=False)
@@ -452,6 +548,7 @@ class MeetingApp(tk.Tk):
         if t == "login_ok":
             if msg.get("username"):
                 self.username = msg.get("username")
+            self.token = msg.get("token")
             lv = self.views.get("LoginView")
             if lv is not None and hasattr(lv, "set_status"):
                 lv.set_status("Đăng nhập thành công!", ok=True)
@@ -468,6 +565,14 @@ class MeetingApp(tk.Tk):
         elif t == "join_room_ok":
             self._stop_all_media()
             self.room = msg.get("room")
+            key_b64 = msg.get("media_key_b64")
+            if key_b64:
+                try:
+                    self.media_key = base64.b64decode(key_b64)
+                except Exception:
+                    self.media_key = None
+            else:
+                self.media_key = None
             rv = self.views.get("RoomView")
             if rv is not None:
                 if hasattr(rv, "reset_room"):
@@ -481,8 +586,9 @@ class MeetingApp(tk.Tk):
             self.show("RoomView")
             self._start_room_media()
         elif t == "leave_room_ok":
-            if self.room == msg.get("room"):
+            if self.room is None or self.room == msg.get("room"):
                 self.room = None
+                self.media_key = None
         elif t == "participant_joined":
             rv = self.views.get("RoomView")
             if rv is not None and hasattr(rv, "user_joined"):
@@ -510,6 +616,7 @@ class MeetingApp(tk.Tk):
             if self.current_view == "LoginView":
                 self.client.close()
                 self.username = None
+                self.token = None
                 lv = self.views.get("LoginView")
                 if lv is not None and hasattr(lv, "set_status"):
                     lv.set_status(f"Không gửi được dữ liệu tới server: {e}", ok=False)
@@ -521,6 +628,7 @@ class MeetingApp(tk.Tk):
     def do_login(self, username: str, email: str, server_host: Optional[str] = None) -> None:
         target_host = (server_host or config_client.SERVER_HOST).strip() or config_client.SERVER_HOST
         lv = self.views.get("LoginView")
+        self.token = None
 
         # Close stale or different-host connection before login
         if self.client.sock is not None and (
@@ -568,7 +676,9 @@ class MeetingApp(tk.Tk):
                 pass
         self.client.close()
         self.username = None
+        self.token = None
         self.room = None
+        self.media_key = None
         self.show("LoginView")
 
     def refresh_rooms(self) -> None:
@@ -595,6 +705,7 @@ class MeetingApp(tk.Tk):
             except Exception:
                 pass
         self.room = None
+        self.media_key = None
         self.show("LobbyView")
 
     def send_chat(self, text: str) -> bool:
@@ -671,7 +782,14 @@ class MeetingApp(tk.Tk):
                 on_error=self._on_voice_error,
             )
             self._apply_audio_settings(voice)
-            voice.start(self.room, self.username or "user", mic_enabled=True)
+            token = self.__dict__.get("token") or ""
+            media_key = self.__dict__.get("media_key")
+            start_kwargs: dict[str, Any] = {"mic_enabled": True}
+            if _supports_kwarg(voice.start, "token"):
+                start_kwargs["token"] = token
+            if _supports_kwarg(voice.start, "media_key"):
+                start_kwargs["media_key"] = media_key
+            voice.start(self.room, self.username or "user", **start_kwargs)
             self.voice = voice
             self._apply_audio_settings(voice)
             self.mic_on = bool(getattr(voice, "mic_enabled", True))

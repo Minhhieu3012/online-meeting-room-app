@@ -10,6 +10,7 @@ from typing import List, Tuple
 
 import pytest
 
+import server.auth as server_auth
 from media import video_call, voice_chat
 from media.video_call import (
     FRAG_FMT,
@@ -94,10 +95,14 @@ def test_udp_relay_room_isolation_switch_unjoined_and_malformed():
         assert srv.voice.rooms == {}
         assert srv.video.rooms == {}
 
-        # 3) Join rooms: Alice & Bob in room1, Carol in room2
-        s_alice.sendto(pack_hph1(MSG_JOIN, "room1", "alice", 0, b""), v_addr)
-        s_bob.sendto(pack_hph1(MSG_JOIN, "room1", "bob", 0, b""), v_addr)
-        s_carol.sendto(pack_hph1(MSG_JOIN, "room2", "carol", 0, b""), v_addr)
+        # 3) Join rooms: Alice & Bob in room1, Carol in room2 (authenticated with session tokens)
+        alice_tok = server_auth.create_session("alice")[0].encode("utf-8")
+        bob_tok = server_auth.create_session("bob")[0].encode("utf-8")
+        carol_tok = server_auth.create_session("carol")[0].encode("utf-8")
+
+        s_alice.sendto(pack_hph1(MSG_JOIN, "room1", "alice", 0, alice_tok), v_addr)
+        s_bob.sendto(pack_hph1(MSG_JOIN, "room1", "bob", 0, bob_tok), v_addr)
+        s_carol.sendto(pack_hph1(MSG_JOIN, "room2", "carol", 0, carol_tok), v_addr)
         time.sleep(0.05)
 
         # Wrong media type (MSG_VIDEO sent to voice port) is NOT relayed
@@ -114,7 +119,7 @@ def test_udp_relay_room_isolation_switch_unjoined_and_malformed():
         assert _recv_all_available(s_carol, wait=0.08) == []
 
         # 4) Alice switches room via MSG_JOIN("room2") -> removed from room1, joins room2
-        s_alice.sendto(pack_hph1(MSG_JOIN, "room2", "alice", 3, b""), v_addr)
+        s_alice.sendto(pack_hph1(MSG_JOIN, "room2", "alice", 3, alice_tok), v_addr)
         time.sleep(0.05)
         assert s_alice.getsockname() not in srv.voice.rooms["room1"].users
         assert s_alice.getsockname() in srv.voice.rooms["room2"].users
@@ -130,7 +135,7 @@ def test_udp_relay_room_isolation_switch_unjoined_and_malformed():
         assert _recv_all_available(s_bob, wait=0.08) == []
 
         # 5) Bob leaves room1 -> empty room1 is cleaned up
-        s_bob.sendto(pack_hph1(MSG_LEAVE, "room1", "bob", 6, b""), v_addr)
+        s_bob.sendto(pack_hph1(MSG_LEAVE, "room1", "bob", 6, bob_tok), v_addr)
         time.sleep(0.05)
         assert "room1" not in srv.voice.rooms
     finally:
@@ -158,9 +163,12 @@ def test_udp_rate_limiting_drops_flood_while_legit_peer_keeps_low_latency():
     s_receiver = _make_udp_socket()
     try:
         v_addr = ("127.0.0.1", srv.voice.port)
-        s_flooder.sendto(pack_hph1(MSG_JOIN, "arena", "flooder", 0, b""), v_addr)
-        s_legit.sendto(pack_hph1(MSG_JOIN, "arena", "legit", 0, b""), v_addr)
-        s_receiver.sendto(pack_hph1(MSG_JOIN, "arena", "receiver", 0, b""), v_addr)
+        flooder_tok = server_auth.create_session("flooder")[0].encode("utf-8")
+        legit_tok = server_auth.create_session("legit")[0].encode("utf-8")
+        receiver_tok = server_auth.create_session("receiver")[0].encode("utf-8")
+        s_flooder.sendto(pack_hph1(MSG_JOIN, "arena", "flooder", 0, flooder_tok), v_addr)
+        s_legit.sendto(pack_hph1(MSG_JOIN, "arena", "legit", 0, legit_tok), v_addr)
+        s_receiver.sendto(pack_hph1(MSG_JOIN, "arena", "receiver", 0, receiver_tok), v_addr)
         time.sleep(0.05)
 
         # Flood 120 packets immediately from flooder (far exceeding burst=10)
@@ -229,12 +237,15 @@ def test_video_mtu_1200_fragmentation_and_live_udp_reassembly():
     receiver = VideoCallClient("127.0.0.1", srv.video.port, on_remote_frame=on_remote)
     sender_sock = _make_udp_socket()
     try:
-        receiver.start("room_vid", "bob", cam_enabled=False)
+        alice_tok = server_auth.create_session("alice")[0].encode("utf-8")
+        bob_tok, _ = server_auth.create_session("bob")
+
+        receiver.start("room_vid", "bob", cam_enabled=False, token=bob_tok)
         assert receiver.cam_visible is False
         assert receiver._cap is None  # webcam MUST NOT be opened in receive-only mode
 
         vid_addr = ("127.0.0.1", srv.video.port)
-        sender_sock.sendto(pack_hph1(MSG_JOIN, "room_vid", "alice", 0, b""), vid_addr)
+        sender_sock.sendto(pack_hph1(MSG_JOIN, "room_vid", "alice", 0, alice_tok), vid_addr)
         time.sleep(0.08)
 
         for pkt in packets:
@@ -456,9 +467,12 @@ def test_udp_video_default_rate_limit_passes_fragmented_stream_and_blocks_flood(
     receiver = VideoCallClient("127.0.0.1", srv_default.video.port, on_remote_frame=on_frame)
     s_tx = _make_udp_socket()
     try:
-        receiver.start("vid_ok", "bob", cam_enabled=False)
+        alice_tok = server_auth.create_session("alice")[0].encode("utf-8")
+        bob_tok, _ = server_auth.create_session("bob")
+
+        receiver.start("vid_ok", "bob", cam_enabled=False, token=bob_tok)
         vid_addr = ("127.0.0.1", srv_default.video.port)
-        s_tx.sendto(pack_hph1(MSG_JOIN, "vid_ok", "alice", 0, b""), vid_addr)
+        s_tx.sendto(pack_hph1(MSG_JOIN, "vid_ok", "alice", 0, alice_tok), vid_addr)
         time.sleep(0.08)
 
         expected_frames = []
@@ -503,10 +517,14 @@ def test_udp_video_default_rate_limit_passes_fragmented_stream_and_blocks_flood(
     s_flood = _make_udp_socket()
     s_legit = _make_udp_socket()
     try:
-        rx_client.start("vid_rl", "viewer", cam_enabled=False)
+        viewer_tok, _ = server_auth.create_session("viewer")
+        flood_tok = server_auth.create_session("flood_cam")[0].encode("utf-8")
+        legit_tok = server_auth.create_session("legit_cam")[0].encode("utf-8")
+
+        rx_client.start("vid_rl", "viewer", cam_enabled=False, token=viewer_tok)
         vid_addr = ("127.0.0.1", srv_limited.video.port)
-        s_flood.sendto(pack_hph1(MSG_JOIN, "vid_rl", "flood_cam", 0, b""), vid_addr)
-        s_legit.sendto(pack_hph1(MSG_JOIN, "vid_rl", "legit_cam", 0, b""), vid_addr)
+        s_flood.sendto(pack_hph1(MSG_JOIN, "vid_rl", "flood_cam", 0, flood_tok), vid_addr)
+        s_legit.sendto(pack_hph1(MSG_JOIN, "vid_rl", "legit_cam", 0, legit_tok), vid_addr)
         time.sleep(0.08)
 
         # Flood 120 video packets from flood_cam

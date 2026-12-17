@@ -3,6 +3,7 @@ import base64
 import json
 import logging
 import socket
+import ssl
 from typing import Any, Dict, Optional
 
 import websockets
@@ -78,6 +79,8 @@ class Gateway:
         udp_host: Optional[str] = None,
         udp_voice_port: int = 9999,
         udp_video_port: int = 10000,
+        ssl_context: Optional[ssl.SSLContext] = None,
+        tcp_ssl_context: Optional[ssl.SSLContext] = None,
     ) -> None:
         self.tcp_host = _resolve_connect_host(tcp_host)
         self.tcp_port = int(tcp_port)
@@ -86,6 +89,8 @@ class Gateway:
         self.udp_host = _resolve_connect_host(udp_host if udp_host is not None else self.tcp_host)
         self.udp_voice_port = int(udp_voice_port)
         self.udp_video_port = int(udp_video_port)
+        self.ssl_context = ssl_context
+        self.tcp_ssl_context = tcp_ssl_context
         self._server: Any = None
 
     async def _handle_ws(self, ws: Any) -> None:
@@ -94,7 +99,12 @@ class Gateway:
         reader: asyncio.StreamReader
         writer: asyncio.StreamWriter
         try:
-            reader, writer = await asyncio.open_connection(self.tcp_host, self.tcp_port)
+            reader, writer = await asyncio.open_connection(
+                self.tcp_host,
+                self.tcp_port,
+                ssl=self.tcp_ssl_context,
+                server_hostname=self.tcp_host if self.tcp_ssl_context else None,
+            )
         except Exception as e:
             logger.error("TCP connect error from %s: %s", peer, e)
             try:
@@ -104,6 +114,7 @@ class Gateway:
             return
 
         aes_key: Optional[bytes] = None
+        authenticated = False
         udp_out_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=512)
         udp_transports: Dict[int, asyncio.DatagramTransport] = {}
 
@@ -130,6 +141,9 @@ class Gateway:
             try:
                 async for message in ws:
                     if isinstance(message, (bytes, bytearray)):
+                        if not authenticated:
+                            logger.debug("Ignoring unauthenticated binary UDP frame from %s", peer)
+                            continue
                         if len(message) < 2:
                             continue
                         channel = message[0]
@@ -171,7 +185,7 @@ class Gateway:
                 return
 
         async def tcp_to_ws() -> None:
-            nonlocal aes_key
+            nonlocal aes_key, authenticated
             while True:
                 try:
                     if aes_key is None:
@@ -202,6 +216,8 @@ class Gateway:
                         except Exception:
                             logger.warning("Invalid AES key from upstream for %s", peer)
                             aes_key = None
+                    if msg.get("ok") is True:
+                        authenticated = True
 
                 try:
                     await ws.send(json.dumps(msg))
@@ -250,8 +266,10 @@ class Gateway:
                     pass
 
     async def start(self) -> None:
+        scheme = "wss" if self.ssl_context is not None else "ws"
         logger.info(
-            "Starting WebSocket Gateway on %s:%s -> TCP %s:%s, UDP %s:(voice=%s, video=%s)",
+            "Starting WebSocket Gateway (%s) on %s:%s -> TCP %s:%s, UDP %s:(voice=%s, video=%s)",
+            scheme,
             self.host,
             self.web_port,
             self.tcp_host,
@@ -264,6 +282,7 @@ class Gateway:
             self._handle_ws,
             self.host,
             self.web_port,
+            ssl=self.ssl_context,
             ping_interval=20,
             ping_timeout=20,
             max_size=2**20,

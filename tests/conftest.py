@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import gc
+import ssl
 import struct
 import sys
 import tkinter as tk
@@ -69,12 +70,14 @@ def isolated_server_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     server_auth._sessions.clear()
     tcp_state.clients.clear()
     tcp_state.rooms.clear()
+    tcp_state.room_keys.clear()
 
     yield temp_db
 
     server_auth._sessions.clear()
     tcp_state.clients.clear()
     tcp_state.rooms.clear()
+    tcp_state.room_keys.clear()
 
 
 class AsyncTCPTestClient:
@@ -88,8 +91,19 @@ class AsyncTCPTestClient:
         self.token: Optional[str] = None
 
     @classmethod
-    async def connect(cls, host: str, port: int) -> "AsyncTCPTestClient":
-        reader, writer = await asyncio.open_connection(host, port)
+    async def connect(
+        cls,
+        host: str,
+        port: int,
+        *,
+        ssl_context: Optional[ssl.SSLContext] = None,
+        server_hostname: Optional[str] = None,
+    ) -> "AsyncTCPTestClient":
+        kwargs: Dict[str, Any] = {}
+        if ssl_context is not None:
+            kwargs["ssl"] = ssl_context
+            kwargs["server_hostname"] = server_hostname if server_hostname is not None else host
+        reader, writer = await asyncio.open_connection(host, port, **kwargs)
         return cls(reader, writer)
 
     async def send(self, obj: Dict[str, Any], *, force_plain: bool = False) -> None:
@@ -137,9 +151,14 @@ class AsyncTCPTestClient:
             pass
 
 
-async def start_test_tcp_server(host: str = "127.0.0.1", port: int = 0) -> Tuple[asyncio.Server, int]:
+async def start_test_tcp_server(
+    host: str = "127.0.0.1",
+    port: int = 0,
+    *,
+    ssl_context: Optional[ssl.SSLContext] = None,
+) -> Tuple[asyncio.Server, int]:
     """Start TCP server on an ephemeral port and return (server, bound_port)."""
-    srv = await asyncio.start_server(handle_client, host, port)
+    srv = await asyncio.start_server(handle_client, host, port, ssl=ssl_context)
     bound_port = srv.sockets[0].getsockname()[1]
     return srv, bound_port
 

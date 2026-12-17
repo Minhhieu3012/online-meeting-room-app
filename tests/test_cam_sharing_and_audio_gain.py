@@ -40,6 +40,7 @@ from media.voice_chat import (
     process_mic_pcm,
     scale_playback_pcm,
 )
+import server.auth as server_auth
 from server.udp_server import UDPServer
 
 
@@ -301,9 +302,11 @@ def test_two_clients_same_pc_share_webcam_via_shared_memory_and_live_udp_relay(m
     )
 
     try:
-        # 1. Start both clients in the same room
-        client_a.start("demo_room", "hieu", cam_enabled=False)
-        client_b.start("demo_room", "huy", cam_enabled=False)
+        # 1. Start both clients in the same room (with authenticated session tokens)
+        hieu_tok, _ = server_auth.create_session("hieu")
+        huy_tok, _ = server_auth.create_session("huy")
+        client_a.start("demo_room", "hieu", cam_enabled=False, token=hieu_tok)
+        client_b.start("demo_room", "huy", cam_enabled=False, token=huy_tok)
         time.sleep(0.08)
 
         # 2. Client A enables camera first -> gets real physical camera & publishes SharedMemory
@@ -630,8 +633,15 @@ def test_meeting_app_and_room_view_gain_persistence_and_voice_propagation(monkey
             )
             return self.volume_playback
 
-        def start(self, room: str, user: str, mic_enabled: bool = False) -> None:
+        def start(
+            self,
+            room: str,
+            user: str,
+            mic_enabled: bool = False,
+            token: Optional[str] = None,
+        ) -> None:
             self.started_args = (room, user, mic_enabled)
+            self.token = token
             self.mic_enabled = bool(mic_enabled)
 
         def set_mic_enabled(self, enabled: bool) -> bool:

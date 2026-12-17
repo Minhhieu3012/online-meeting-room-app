@@ -10,6 +10,8 @@ import threading
 import time
 from typing import Callable, Optional
 
+from server.utils import aes_decrypt, aes_encrypt
+
 try:
     import pyaudio
 except Exception:
@@ -81,13 +83,17 @@ def _configure_udp_socket(sock: socket.socket) -> None:
 
 
 # ============== helpers ==============
-def _pack(mtype: int, room: str, user: str, seq: int, payload: bytes) -> bytes:
+def _media_aad(mtype: int, room: str, user: str, seq: int) -> bytes:
     room_b = room.encode("utf-8")
     user_b = user.encode("utf-8")
     header = struct.pack(
         HDR_FMT, MAGIC, mtype, len(room_b), len(user_b), seq & 0xFFFFFFFF
     )
-    return header + room_b + user_b + payload
+    return header + room_b + user_b
+
+
+def _pack(mtype: int, room: str, user: str, seq: int, payload: bytes) -> bytes:
+    return _media_aad(mtype, room, user, seq) + payload
 
 
 def _parse(data: bytes):
@@ -323,6 +329,8 @@ class VoiceChatClient:
         mic_gain: float = DEFAULT_MIC_GAIN,
         volume_playback: float = DEFAULT_PLAYBACK_VOLUME,
         agc_enabled: bool = True,
+        token: str = "",
+        media_key: Optional[bytes] = None,
     ) -> None:
         if pyaudio is None:
             raise RuntimeError("PyAudio is not installed")
@@ -334,6 +342,8 @@ class VoiceChatClient:
 
         self.room = "default"
         self.user = "user"
+        self.token: str = token or ""
+        self.media_key: Optional[bytes] = media_key
         self._alive = False
         self._seq = 0
 
@@ -410,10 +420,24 @@ class VoiceChatClient:
             frames_per_buffer=FRAME_SAMPLES,
         )
 
+    def _token_bytes(self) -> bytes:
+        return (getattr(self, "token", "") or "").encode("utf-8")
+
     # ---------- lifecycle ----------
-    def start(self, room: str, user: str, mic_enabled: bool = False) -> None:
+    def start(
+        self,
+        room: str,
+        user: str,
+        mic_enabled: bool = False,
+        token: Optional[str] = None,
+        media_key: Optional[bytes] = None,
+    ) -> None:
         self.room = room
         self.user = user
+        if token is not None:
+            self.token = token
+        if media_key is not None:
+            self.media_key = media_key
         self._alive = True
         self.mic_enabled = False
         self._agc_state = AGCState()
@@ -432,7 +456,7 @@ class VoiceChatClient:
             self.set_mic_enabled(True)
 
         # Send JOIN twice for fast, resilient UDP registration
-        join_pkt = _pack(MSG_JOIN, self.room, self.user, 0, b"")
+        join_pkt = _pack(MSG_JOIN, self.room, self.user, 0, self._token_bytes())
         for _ in range(2):
             try:
                 self.sock.sendto(join_pkt, (self.host, self.port))
@@ -483,7 +507,7 @@ class VoiceChatClient:
         self.mic_enabled = False
         try:
             self.sock.sendto(
-                _pack(MSG_LEAVE, self.room, self.user, 0, b""),
+                _pack(MSG_LEAVE, self.room, self.user, 0, self._token_bytes()),
                 (self.host, self.port),
             )
         except Exception:
@@ -544,7 +568,7 @@ class VoiceChatClient:
                 now = time.monotonic()
                 if now >= next_keep:
                     self.sock.sendto(
-                        _pack(MSG_KEEPALIVE, self.room, self.user, 0, b""),
+                        _pack(MSG_KEEPALIVE, self.room, self.user, 0, self._token_bytes()),
                         (self.host, self.port),
                     )
                     next_keep = now + KEEPALIVE_INTERVAL
@@ -584,7 +608,15 @@ class VoiceChatClient:
                     self._report_error(f"Mic audio processing error: {e}")
 
                 self._seq = (self._seq + 1) & 0xFFFFFFFF
-                pkt = _pack(MSG_VOICE, self.room, self.user, self._seq, frame)
+                payload = frame
+                media_key = getattr(self, "media_key", None)
+                if media_key is not None:
+                    payload = aes_encrypt(
+                        payload,
+                        media_key,
+                        aad=_media_aad(MSG_VOICE, self.room, self.user, self._seq),
+                    )
+                pkt = _pack(MSG_VOICE, self.room, self.user, self._seq, payload)
                 self.sock.sendto(pkt, (self.host, self.port))
 
             except Exception as e:
@@ -626,6 +658,19 @@ class VoiceChatClient:
 
             if not payload:
                 continue
+
+            media_key = getattr(self, "media_key", None)
+            if media_key is not None:
+                try:
+                    payload = aes_decrypt(
+                        payload,
+                        media_key,
+                        aad=_media_aad(mtype, room, user, seq),
+                    )
+                except Exception:
+                    continue
+                if not payload:
+                    continue
 
             vol = float(getattr(self, "volume_playback", DEFAULT_PLAYBACK_VOLUME))
             if abs(vol - 1.0) > 1e-6 and (len(payload) % SAMPLE_WIDTH) == 0:
