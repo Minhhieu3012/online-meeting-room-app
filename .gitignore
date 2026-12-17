@@ -219,3 +219,9 @@ __marimo__/
 # Project specific
 users_db.json
 release/
+
+# TLS certificates & private keys
+certs/
+*.key
+*.pem
+*.crt

@@ -1,5 +1,9 @@
 # 🧑🏻‍💻 HPH Meeting - Online Meeting Application
 
+[![Release](https://github.com/Minhhieu3012/online-meeting-room-app/actions/workflows/release.yml/badge.svg)](https://github.com/Minhhieu3012/online-meeting-room-app/actions/workflows/release.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Minhhieu3012/online-meeting-room-app)](https://github.com/Minhhieu3012/online-meeting-room-app/releases/latest)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
+
 ## Introduction
 HPH Meeting is a real-time online meeting application supporting multi-room text chat, direct messages, voice chat, video calling, and a WebSocket gateway.
 Built on a Client–Server architecture over TCP (with optional TLS 1.2+) and UDP with a modular Tkinter GUI, the project focuses on security, low latency, and clean extensibility.
@@ -47,7 +51,7 @@ Built on a Client–Server architecture over TCP (with optional TLS 1.2+) and UD
 ### WebSocket Gateway (Port `8765`)
 - Bridges WebSocket (`ws://` or `wss://` when TLS is enabled) clients to both TCP and UDP servers:
   - **Text frames**: JSON messages bridged to TCP (plaintext before `login_ok`, AES-256-GCM after `login_ok`; uses TLS to TCP when server TLS is enabled).
-  - **Binary frames**: 1-byte channel prefix + raw `HPH1` packet:
+  - **Binary frames**: 1-byte channel prefix + raw `HPH1` packet (dropped until the session completes `login_ok`):
     - `0x01` ⇄ UDP Voice (`9999`)
     - `0x02` ⇄ UDP Video (`10000`)
 
@@ -65,6 +69,29 @@ Built on a Client–Server architecture over TCP (with optional TLS 1.2+) and UD
 ---
 
 ## Architecture
+
+```mermaid
+flowchart LR
+    tk["Desktop Tkinter Client"]
+    ws["WebSocket Client"]
+    gw["WebSocket Gateway (8765: ws/wss)"]
+    tcp["TCP Control Server (8888: TLS 1.2+, AES-256-GCM, bounded queues)"]
+    state["Async Auth and Room State (asyncio.to_thread PBKDF2, per-room media keys)"]
+    voice["UDP Voice Relay (9999: HPH1, token auth, rate limiter)"]
+    video["UDP Video Relay (10000: HPH1, token auth, rate limiter)"]
+
+    tk -->|"TCP / TLS + AES-256-GCM"| tcp
+    tk -->|"E2E AES-256-GCM+AAD"| voice
+    tk -->|"E2E AES-256-GCM+AAD (MTU 1200B)"| video
+    ws -->|"Text JSON, Binary 0x01/0x02"| gw
+    gw -->|"TCP / TLS"| tcp
+    gw -->|"0x01 UDP"| voice
+    gw -->|"0x02 UDP"| video
+    tcp -->|"Auth, rooms, media keys"| state
+    state -.->|"Session tokens"| voice
+    state -.->|"Session tokens"| video
+```
+
 - `main.py`: Unified launcher running TCP server, UDP Voice/Video servers, and WebSocket Gateway together (or individually via `--component`).
 - `server/`: Server config (`config.py`), TLS 1.2+ context & self-signed cert helper (`tls.py`), TCP server (`tcp_server.py`), UDP relay + token auth + rate limiter (`udp_server.py`), protocol framing (`protocol.py`), async thread-safe auth (`auth.py`), room state & bounded broadcast routing (`tcp_state.py`, `rooms.py`, `routing.py`), crypto utilities (`utils.py`).
 - `gateway/`: WebSocket (`ws://` / `wss://`) ⇄ TCP/UDP gateway (`ws_gateway.py`).
@@ -74,7 +101,7 @@ Built on a Client–Server architecture over TCP (with optional TLS 1.2+) and UD
 ---
 
 ## Requirements
-- Python 3.8+
+- Python 3.9+ (recommended: Python 3.12+, matching CI)
 - Dependencies (see `requirements.txt`):
   - `cryptography>=42.0` (required for AES-256-GCM & X.509/TLS cert generation)
   - `websockets>=12.0` (required for WebSocket Gateway)
@@ -136,6 +163,8 @@ HPH_TLS_ENABLED=1 HPH_TLS_CAFILE=certs/server.crt python -m client
 ```
 (On PowerShell: `$env:HPH_TLS_ENABLED="1"; $env:HPH_TLS_CAFILE="certs/server.crt"; python -m client`. For local testing without pinning a CA file, set `HPH_TLS_INSECURE=1`.)
 
+> **Security:** `certs/` and key/certificate files (`*.key`, `*.pem`, `*.crt`) are gitignored — never commit private keys or local certificates to version control.
+
 ### 2. Launch the GUI Client
 ```sh
 python -m client
@@ -180,22 +209,38 @@ python -m client
 
 ---
 
+## Testing
+
+Run the automated test suite (97 tests) with strict deprecation checks:
+```sh
+pytest -v -W error::DeprecationWarning
+```
+Coverage highlights:
+- TCP authentication, TLS 1.2+, length-prefixed framing, and input regex validation.
+- Concurrent broadcasts and slow-consumer isolation via bounded per-client queues.
+- UDP session token authentication, per-source rate limiting, and MTU-1200B video fragment reassembly.
+- End-to-end per-room AES-256-GCM + AAD encryption on UDP voice and video payloads.
+- WebSocket (`ws://` / `wss://`) gateway end-to-end bridging and pre-auth binary frame gating.
+- Tkinter GUI thread-safety and graceful degradation with soft-imported optional media libraries.
+
+---
+
 ## Packaging & GitHub Releases (Windows `.exe` / `.zip`)
 
 ### Local build (`--onedir` compressed to `.zip`)
 Install `pyinstaller` and run the build script:
 ```sh
 pip install pyinstaller
-python scripts/build_release.py --version v1.0.0
+python scripts/build_release.py --version v1.1.0
 ```
 This builds two standalone Windows bundles in `dist/` and packages them into `release/`:
-- `release/HPH-Meet-Client-v1.0.0-win64.zip` — unzip and launch `HPH-Meet-Client.exe` (no console window, no Python required).
-- `release/HPH-Meet-Server-v1.0.0-win64.zip` — unzip and launch `HPH-Meet-Server.exe` (console server; persists `users_db.json` next to the `.exe`).
+- `release/HPH-Meet-Client-v1.1.0-win64.zip` — unzip and launch `HPH-Meet-Client.exe` (no console window, no Python required).
+- `release/HPH-Meet-Server-v1.1.0-win64.zip` — unzip and launch `HPH-Meet-Server.exe` (console server; persists `users_db.json` next to the `.exe`).
 - `release/SHA256SUMS.txt` — SHA-256 verification checksums.
 
 ### Automatic GitHub Releases
 Pushing a version tag triggers `.github/workflows/release.yml`, which runs `pytest`, builds both Windows `--onedir` `.zip` packages, and publishes them automatically to **GitHub Releases**:
 ```sh
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.1.0
+git push origin v1.1.0
 ```
